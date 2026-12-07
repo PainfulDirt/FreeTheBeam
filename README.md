@@ -56,7 +56,7 @@ and LiDAR-measured calibrations.
 
 | | Status |
 |---|---|
-| Creality K1 Max, Simple AF (Pellcorp) + Kalico | developed and tested here: [what was tested](docs/tested.md) |
+| Creality K1 Max, Simple AF (Pellcorp) + Kalico (`aug2026` and `nov2026` builds) | developed and tested here: [what was tested](docs/tested.md) |
 | LiDAR module firmware 1.0.13 | tested (the 0.4.0 camera work ran on the developer's own patched build of it, 1.0.18; the calibrations' capture command is the stock one) |
 | Any Cartesian/CoreXY Klipper or Kalico printer with the module mounted | supported, untested: [install-other-printer](docs/install-other-printer.md); reports welcome |
 | The module on any Linux machine (driver only) | should work (standard-library Python 3.8+) |

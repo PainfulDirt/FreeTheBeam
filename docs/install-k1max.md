@@ -2,7 +2,11 @@
 
 This is the setup FreeTheBeam is developed on. You need Kalico (for
 `gcode_shell_command` and the plugin loader) and root SSH access to the
-printer.
+printer. Tested on Simple AF's Kalico builds `aug2026` (v2026.08.00-35) and
+`nov2026` (v2026.10.00-248, since 0.5.2). After a Kalico update run
+`LIDAR_TIMING APPLY=0` (check the frame timing) and `LIDAR_MESH_CALIBRATION`
+(the nozzle touches it measures against can change with the load cell
+code).
 
 ## 1. Files
 

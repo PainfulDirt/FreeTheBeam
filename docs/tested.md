@@ -1,7 +1,8 @@
 # What has been tested
 
 Everything in this release runs on the development printer: a **Creality K1
-Max** with Simple AF (Pellcorp) + Kalico, Microprobe V2, load cells, glass bed
+Max** with Simple AF (Pellcorp) + Kalico (`nov2026` build since 2026-12-06,
+`aug2026` before), Microprobe V2, load cells, glass bed
 + textured PEI (black smooth PEI for the camera work, since ~2026-11-03),
 LiDAR firmware 1.0.13 (the camera work: the developer's own patched module
 firmware, see below), helper service on a Raspberry Pi 4 (1 GB). Dates are when a feature was verified; "in use" means it has run in
@@ -66,6 +67,22 @@ normal prints since then.
 | Check skipped (not aborted) when the helper or the driver fails (0.5.0) | offline tests | |
 | Curved plate drift between the scans (0.3.1) | 2026-11-02, two 9-pad prints re-analysed | The bare plate between the pads showed a 40-60 um bowl; taken off as a quadratic surface the pads spread 6.1 / 7.5 um rms instead of 16.2 / 23.3, median 0.204 mm for 0.200 (a contact probe on the pads agreed); a strip-shift print ruled out the laser line itself |
 | `First_Layer_Learn` (Z offset per filament) | in use since 2026-10-31 | |
+
+## Kalico versions
+
+The K1 Max moved from Simple AF's Kalico `aug2026` (v2026.08.00-35) to
+`nov2026` (v2026.10.00-248-ge907be1b, new MCU firmware) on 2026-12-06. The
+0.5.2 changes ran there in the development printer's copy of the plugin
+(same three API fallbacks); FreeTheBeam's own `lidar.py` is covered by
+offline tests of both API shapes.
+
+| Feature | Tested | Result |
+|---|---|---|
+| Plugin start, `MESH_COMPARE` (twist compensation read from the per-probe mesh) | 2026-12-06 | clean start; twist reported ON |
+| `LIDAR_BED_MESH` level 1 | 2026-12-06 | 26 s, same as on `aug2026` |
+| `LIDAR_TIMING APPLY=0` | 2026-12-06 | within ~3 ms of the values saved on `aug2026` (not re-saved) |
+| `LIDAR_MESH_CALIBRATION` at 60 °C (load cell touches via `PROBE PROBE=load_cell_probe`) | 2026-12-06 | ran through and saved; X -69 ± 8, Y +7.3 ± 3.3 µm/100 mm |
+| LiDAR mesh in START_PRINT | 2026-12-06, one print | level 2 adaptive, 8x5 points in 18 s; print completed, no Klipper timer errors |
 
 ## Not tested
 

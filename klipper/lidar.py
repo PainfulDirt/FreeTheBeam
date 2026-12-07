@@ -181,7 +181,7 @@ import sys
 import time
 
 # FreeTheBeam release (also in driver/lidar_serial.py and CHANGELOG.md)
-VERSION = "0.5.1"
+VERSION = "0.5.2"
 
 ETX = b"\x03"
 NAN = float("nan")
@@ -3282,8 +3282,7 @@ class Lidar:
     def cmd_LIDAR_TIMING(self, gcmd):
         toolhead = self.printer.lookup_object("toolhead")
         mcu = self.printer.lookup_object("mcu")
-        trapq = self.printer.lookup_object("motion_report").trapqs[
-            "toolhead"]
+        trapq = self._toolhead_trapq()
         z0 = gcmd.get_float("Z", self.scan_z)
         dz = gcmd.get_float("DZ", 1.5, above=0.3, maxval=2.0)
         speed = gcmd.get_float("SPEED", 5.0, above=0.2, maxval=10.0)
@@ -3505,15 +3504,54 @@ class Lidar:
             raise gcmd.error(
                 "LiDAR: this needs a touch method ([lidar] touch:):"
                 " load_cell, probe or gcode")
-        if mode == "load_cell" and self.printer.lookup_object(
-                "load_cell_probe", None) is None:
-            raise gcmd.error("LiDAR: touch: load_cell but no"
-                             " [load_cell_probe]")
+        if mode == "load_cell":
+            self._load_cell()
         if mode == "probe" and self.printer.lookup_object(
                 "probe", None) is None:
             raise gcmd.error("LiDAR: touch: probe but no [probe]")
         if mode == "gcode":
             self._touch_result_object()
+
+    # Kalico API differences between Simple AF's builds: in aug2026
+    # (v2026.08) the load cell probe has its own LOAD_CELL_PROBE command
+    # (get_printer_probe()), motion_report has trapqs and
+    # axis_twist_compensation one z_compensations table; in nov2026
+    # (v2026.10.00-248, motion_queuing) probes live in probe_list
+    # (PROBE PROBE=<name>), motion_report has dtrapqs and the twist
+    # compensation is a mesh per probe. Each helper works on both
+    # (and on mainline Klipper's motion_report / axis twist table).
+    def _load_cell(self):
+        """(probe with last_z_result, touch command) of the load cell."""
+        lcp = self.printer.lookup_object("load_cell_probe", None)
+        if lcp is None:
+            raise self._touch_error("touch: load_cell but no"
+                                    " [load_cell_probe]")
+        get = getattr(lcp, "get_printer_probe", None)
+        if get is not None:
+            return get(), "LOAD_CELL_PROBE"
+        pl = self.printer.lookup_object("probe_list", None)
+        pp = pl.get_probe("load_cell_probe") if pl is not None else None
+        if pp is None:
+            raise self._touch_error("touch: load_cell, but the load cell"
+                                    " probe is not registered as a probe")
+        return pp, "PROBE PROBE=%s" % (pp.probe_name,)
+
+    def _toolhead_trapq(self):
+        mr = self.printer.lookup_object("motion_report")
+        d = getattr(mr, "dtrapqs", None)
+        return (d if d is not None else mr.trapqs)["toolhead"]
+
+    def _probe_twist_on(self):
+        """Is axis twist compensation active for the [probe]?"""
+        atc = self.printer.lookup_object("axis_twist_compensation", None)
+        if atc is None:
+            return False
+        if hasattr(atc, "z_compensations"):
+            return bool(atc.z_compensations)
+        pl = self.printer.lookup_object("probe_list", None)
+        p = pl.get_default_probe() if pl is not None else None
+        c = atc.get_compensation(p) if p is not None else None
+        return bool(c is not None and getattr(c, "mesh", None) is not None)
 
     def _touch_result_object(self):
         """(object, key) named by touch_result ("object:key")."""
@@ -3546,10 +3584,9 @@ class Lidar:
         mode = self._touch_mode()
         run = self.gcode.run_script_from_command
         if mode == "load_cell":
-            run("LOAD_CELL_PROBE SAMPLES=%d SAMPLES_RESULT=median" % (
-                samples,))
-            return self.printer.lookup_object(
-                "load_cell_probe").get_printer_probe().last_z_result
+            pp, cmd = self._load_cell()
+            run("%s SAMPLES=%d SAMPLES_RESULT=median" % (cmd, samples))
+            return pp.last_z_result
         if mode == "probe":
             run("PROBE SAMPLES=%d SAMPLES_RESULT=median" % (samples,))
             return self.printer.lookup_object("probe").get_status(
@@ -4196,8 +4233,7 @@ class Lidar:
         the same scan, its frames added to the few it has."""
         toolhead = self.printer.lookup_object("toolhead")
         mcu = self.printer.lookup_object("mcu")
-        trapq = self.printer.lookup_object("motion_report").trapqs[
-            "toolhead"]
+        trapq = self._toolhead_trapq()
         period, lo, hi, src = self._timing(self.scan_level)
         lag = self.moving_lag
         xo, yo = self._xo(z), self._yo(z)
@@ -4437,8 +4473,7 @@ class Lidar:
                                                        minval=2.0))
         except self.printer.command_error as e:
             raise gcmd.error("MESH_COMPARE: %s" % (e,))
-        atc = self.printer.lookup_object("axis_twist_compensation", None)
-        tw = bool(atc is not None and atc.z_compensations)
+        tw = self._probe_twist_on()
         gcmd.respond_info(
             "MESH_COMPARE %s - %s over X%.0f-%.0f Y%.0f-%.0f (%d points):\n"
             "  offset %+.1f um, plane X %+.1f Y %+.1f um/100mm\n"
@@ -4503,7 +4538,6 @@ class Lidar:
                                  " repeat<level>)" % (m,))
             plans.append((m, o))
         bm = self.printer.lookup_object("bed_mesh")
-        atc = self.printer.lookup_object("axis_twist_compensation", None)
         run = self.gcode.run_script_from_command
         stamp = time.strftime("%Y%m%d-%H%M%S")
         done = []      # (name, profile, seconds, note, own touches)
@@ -4516,7 +4550,7 @@ class Lidar:
                     " MESH_MAX=%.1f,%.1f PROBE_COUNT=12,12" % (
                         prof, area["x0"], area["y0"], area["x1"],
                         area["y1"]))
-                tw = bool(atc is not None and atc.z_compensations)
+                tw = self._probe_twist_on()
                 note = "axis twist compensation %s" % (
                     "ON" if tw else "OFF (carries the X-beam twist)")
                 self.mesh_info[prof] = {

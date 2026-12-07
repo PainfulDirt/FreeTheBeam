@@ -7,6 +7,29 @@ between minor versions).
 
 ## [Unreleased]
 
+## [0.5.2] - 2026-12-07
+
+Runs on the newer Kalico of Simple AF's `nov2026` branch (Kalico
+v2026.10.00-248, the build with `motion_queuing` that plugins such as
+klipper-phase-correction need) as well as on the older builds.
+
+### Fixed
+- **Kalico `nov2026` API changes**: the toolhead's move history is
+  `motion_report.dtrapqs` there (was `trapqs`: `LIDAR_TIMING` and the
+  moving mesh scans stopped with an error); the load cell probe has no
+  `LOAD_CELL_PROBE` command any more, so nozzle touches (`touch: load_cell`:
+  twist and grid calibrations, `MESH_BENCHMARK`, fine meshes with touches)
+  use `PROBE PROBE=load_cell_probe` there; `MESH_COMPARE` / `MESH_BENCHMARK`
+  read the probe's axis twist compensation as a mesh per probe instead of
+  the old `z_compensations` table. Older Kalico builds and mainline Klipper
+  behave as before.
+
+### Upgrading
+- After updating Kalico, check the frame timing with `LIDAR_TIMING APPLY=0`
+  (on the K1 Max it stayed within ~3 ms of the saved values) and run
+  `LIDAR_MESH_CALIBRATION` again: `nov2026` reworked the load cell tap
+  analysis, and the calibration is measured against nozzle touches.
+
 ## [0.5.1] - 2026-11-17
 
 ### Changed
@@ -403,7 +426,8 @@ First public release.
 - Helper service for a second computer, K1 Max boot script, protocol, pinout
   and install docs, offline tests with a fake module.
 
-[Unreleased]: https://github.com/PainfulDirt/FreeTheBeam/compare/v0.5.1...HEAD
+[Unreleased]: https://github.com/PainfulDirt/FreeTheBeam/compare/v0.5.2...HEAD
+[0.5.2]: https://github.com/PainfulDirt/FreeTheBeam/compare/v0.5.1...v0.5.2
 [0.5.1]: https://github.com/PainfulDirt/FreeTheBeam/compare/v0.5.0...v0.5.1
 [0.5.0]: https://github.com/PainfulDirt/FreeTheBeam/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/PainfulDirt/FreeTheBeam/compare/v0.3.2...v0.4.0
