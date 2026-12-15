@@ -21,11 +21,16 @@ development printer: 0.194 mm measured for 0.200 mm sliced.
    beside or behind them when the front has no room, and resumes
    (`_FIRST_LAYER_AFTER`'s `prime_tip` / `prime_purge`; 0 and 0 = no prime).
    If the helper or the driver fails, the print goes on without the check.
+   The after-scan never drives the nozzle down into the print: `FINAL=1`
+   only scans after a one-layer print (print_stats' layer count, else the
+   toolhead height), and a scan height below the nozzle skips the check.
+   When the slicer passes the whole first layer (`PRINT_MIN` / `PRINT_MAX`,
+   brim and skirt included), the prime line keeps off it too.
 3. **Analysis** on the helper (`fl_analyze`): the thickness map (2 mm cells),
    median, p05-p95, tilt in X and Y, the plate drift between the two scans
-   from the bare parts, and a value per object. Reported in the console, and
-   as an HTML page on the helper (`firstlayer/fl-<id>.html`, history in
-   `firstlayer/history.jsonl`).
+   from the bare parts, and a value and a verdict per object. Reported in
+   the console, and as an HTML page on the helper (`firstlayer/fl-<id>.html`,
+   history in `firstlayer/history.jsonl`).
 
 Example console output:
 
@@ -36,15 +41,58 @@ First-layer check: 0.194mm measured for 0.200mm sliced (-0.006), p05-p95 0.171-0
 
 A 100 mm part adds about 3 minutes to the print.
 
+## Verdict per object
+
+Each object gets a verdict when the measurement is clean (at least 100
+printed cells, p05-p95 within 0.15 mm, bare-plate fit within 30 µm rms)
+and its outline holds at least 100 scanned cells:
+
+- **failed**: no plastic in the whole outline, i.e. fewer than
+  max(10, min(2 % of its cells, half its scan rows)) cells above the
+  plate. A cell counts as plastic above max(0.3 × the layer + the LiDAR
+  bias, min(3 × the bare plate's rms, 0.5 × the layer + bias),
+  0.15 × the layer). Holes, recesses and thin walls leave an outline
+  mostly empty without failing it: a single wall still puts a cell in
+  every row it crosses.
+- **borderline**: coverage under 80 % or median under 0.7 × the layer
+  (after the bias): reported only.
+- **ok**.
+
+When no object has any plastic and the bare-plate fit is good, the check
+says "nothing stuck" (those objects failed) even though there are too few
+cells for a clean measurement.
+
+```
+  verdicts - failed: PART_3; ok: PART_1, PART_2
+```
+
+With the **`First_Layer_Action`** switch on (off in `lidar.example.cfg`),
+the plugin acts on them right after the check:
+
+- failed objects are excluded (`EXCLUDE_OBJECT NAME=`), one console line
+  each;
+- when every remaining object failed, or nothing stuck, the print pauses
+  instead (nothing excluded): look at the plate, then `RESUME` or
+  `CANCEL_PRINT`;
+- at the end of a one-layer print (`FINAL=1`), or with the switch off, it
+  only reports.
+
+A thin light-coloured part on a dark plate can be missed by the LiDAR
+(it reads translucent plastic low): print a thin-wall test with your plate
+and filament before you switch the action on. On the development printer
+a 0.8 mm single-line wall and a 2.5 mm frame in PLA Matte on textured PEI
+came out "borderline", nothing excluded.
+
 ## Learning the Z offset
 
 With the `First_Layer_Learn` switch on, each clean check moves the
 filament's Z offset by half its error (at most 0.03 mm per print and 0.15 mm
 in total). The offsets are stored per filament name in `fl_zoffset`
-(`variables.cfg`) and applied by `_FIRST_LAYER_OFFSET` after the nozzle touch
-at the next start. A check counts as clean with at least 100 cells, a p05-p95
-spread of ≤ 0.15 mm, an error of ≤ 0.15 mm and a bare-plate drift of
-≤ 30 µm rms.
+(`variables.cfg`) and applied by `FILAMENT_APPLY` (`filament_store.py`)
+after the nozzle touch at the next start. A check counts as clean with at
+least 100 cells, a p05-p95 spread of ≤ 0.15 mm, an error of ≤ 0.15 mm and a
+bare-plate drift of ≤ 30 µm rms. Failed and excluded objects are left out:
+the error is then the cell-weighted median of the others.
 
 ## LiDAR bias per plate/filament
 
@@ -64,17 +112,22 @@ one.
 ## Setup
 
 1. Helper service running and `service:` set in `[lidar]`.
-2. From `klipper/lidar.example.cfg`: the switches `First_Layer_Check` /
-   `First_Layer_Learn` and the hooks `_LIDAR_PRINT_START`, `_LIDAR_PRINT_SCAN`,
-   `_FIRST_LAYER_OFFSET`, `_FIRST_LAYER_AFTER`, `_LIDAR_PRINT_END`,
-   `_LIDAR_PRINT_CANCEL`. Where each one goes is in the comments there and in
+2. `klipper/filament_store.py` linked next to `lidar.py`, and from
+   `klipper/lidar.example.cfg`: `[filament_store]`, the switches
+   `First_Layer_Check` / `First_Layer_Learn` / `First_Layer_Action` and the
+   hooks `_LIDAR_PRINT_START`, `FILAMENT_APPLY`, `_LIDAR_PRINT_SCAN`,
+   `_FIRST_LAYER_AFTER`, `_LIDAR_PRINT_END`, `_LIDAR_PRINT_CANCEL`. Where
+   each one goes is in the comments there and in
    [install-k1max.md](install-k1max.md).
 3. Slicer:
    - object labels on (`exclude_object`),
    - START_PRINT gets the first-layer height and the filament
      (OrcaSlicer: `FIRST_LAYER_HEIGHT=[initial_layer_print_height]
      FILAMENT_TYPE={filament_type[initial_extruder]}
-     FILAMENT_NAME="{filament_settings_id[initial_extruder]}"`),
+     FILAMENT_NAME="{filament_settings_id[initial_extruder]}"`), and for a
+     prime that keeps off brim and skirt the whole first layer
+     (`PRINT_MIN={first_layer_print_min[0]},{first_layer_print_min[1]}
+     PRINT_MAX={first_layer_print_max[0]},{first_layer_print_max[1]}`),
    - layer-change G-code: `{if layer_num == 1}_FIRST_LAYER_AFTER{endif}`
      (on its own line).
 

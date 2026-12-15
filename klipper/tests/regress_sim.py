@@ -413,8 +413,10 @@ class World:
     """The bed with texture; once `printed`, the first layer on the objects
     (LAYER thick, tilted in X) and a small plate drift."""
 
-    def __init__(self, base, objects):
-        self.base, self.objects = base, objects
+    def __init__(self, base, objects, skip=()):
+        # skip: object names that stay bare (failed to stick, never printed)
+        self.base = base
+        self.objects = [o for o in objects if o["name"] not in skip]
         self.printed = False
 
     def __call__(self, x, y):
@@ -431,23 +433,35 @@ class World:
         return z
 
 
-def fl_setup(data_dir, learn=0, objects=FL_OBJECTS, state="printing"):
+def fl_setup(data_dir, learn=0, objects=FL_OBJECTS, state="printing",
+             skip=(), excluded=None, action=None, report=None):
     """The simulator inside a print, for FIRST_LAYER_SCAN. Returns (env,
-    world, print_stats dict)."""
+    world, print_stats dict). skip: object names that stay bare; excluded:
+    exclude_object's excluded_objects (EXCLUDE_OBJECT NAME= appends to it);
+    action: the output pin First_Layer_Action's value (None = no such pin);
+    report: an optional start_report object. PAUSE and EXCLUDE_OBJECT are
+    only logged (env.log)."""
     env = build(data_dir)
-    world = World(env.sim.bed, objects)
+    world = World(env.sim.bed, objects, skip)
     env.sim.bed = world
+    excluded = [] if excluded is None else excluded
     L = env.L
     gm = {"homing_origin": [0.0, 0.0, 0.0],
           "gcode_position": [150.0, 145.0, 0.4, 0.0]}
     st = {"state": state, "filename": "cube.gcode"}
     extra = {
-        "exclude_object": Obj(get_status=lambda t: {"objects": objects}),
+        "exclude_object": Obj(get_status=lambda t: {
+            "objects": objects, "excluded_objects": excluded}),
         "gcode_move": Obj(get_status=lambda t: gm),
         "print_stats": Obj(get_status=lambda t: st),
         "output_pin First_Layer_Learn": Obj(
             get_status=lambda t: {"value": learn}),
     }
+    if action is not None:
+        extra["output_pin First_Layer_Action"] = Obj(
+            get_status=lambda t: {"value": action})
+    if report is not None:
+        extra["start_report"] = report
     orig = L.printer.lookup_object
     L.printer.lookup_object = lambda n, d=None: extra[n] if n in extra \
         else orig(n, d)
@@ -460,6 +474,13 @@ def fl_setup(data_dir, learn=0, objects=FL_OBJECTS, state="printing"):
             c = line.split()[0].upper() if line.split() else ""
             if c in ("M83", "M106") or c == "TEMPERATURE_WAIT":
                 env.log.append(line)
+                continue
+            if c in ("PAUSE", "EXCLUDE_OBJECT"):
+                env.log.append(line)
+                if c == "EXCLUDE_OBJECT":
+                    for w in line.split()[1:]:
+                        if w.upper().startswith("NAME="):
+                            excluded.append(w[5:].upper())
                 continue
             if c == "G1" and "E" in line and "X" not in line and \
                     "Y" not in line and "Z" not in line:

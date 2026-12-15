@@ -7,6 +7,74 @@ between minor versions).
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-16
+
+Brings FreeTheBeam up to the development K1 Max's state of 2026-12-14: the
+first-layer check judges every object and can act on it, the values the
+LiDAR measures are kept per filament, and the after-layer prime keeps off
+brim and skirt.
+
+### Added
+- **Verdict per object** in the first-layer check: `failed` (no plastic in
+  the whole outline), `borderline` (coverage < 80 % or median < 0.7 x the
+  layer, after the LiDAR bias: report only), `ok`, or none (measurement not
+  clean, or fewer than 100 scanned cells). Holes and thin walls don't fail
+  an object: a single wall still puts plastic in every scan row it crosses.
+  "Nothing stuck" when no object has any plastic and the bare-plate fit is
+  good. Console line `verdicts - ...`, coverage and verdict columns in the
+  helper's HTML report.
+- **`First_Layer_Action` switch** (off in `lidar.example.cfg`): failed
+  objects are excluded (`EXCLUDE_OBJECT`), the print pauses when none would
+  be left or nothing stuck; off or at the end of a one-layer print: report
+  only. Read from the output pin, else `sw_first_layer_action`.
+- **Filament card** `klipper/filament_store.py` (`[filament_store]`): flow,
+  learned Z offset, line ramp, LiDAR bias and PA per filament, looked up by
+  the exact name, then an alias (`FILAMENT_ALIAS NAME= TO=`), then without a
+  trailing ` vN`. `FILAMENT_APPLY` (START_PRINT) sets M221, the Z offset and
+  the PA in one step; `FILAMENT_STATUS [NAME=]` shows what is saved and what
+  a print would use. `lidar.py` works without it (exact names only).
+- `FIRST_LAYER_SCAN ... PRINT_MIN=x,y PRINT_MAX=x,y`: the slicer's whole
+  first layer (OrcaSlicer `first_layer_print_min` / `_max`, brim and skirt
+  included); the layer-2 prime line keeps off it. `_LIDAR_PRINT_SCAN` passes
+  them on when START_PRINT gets them.
+- Optional hooks for a start-report plugin (`start_report`, not part of
+  FreeTheBeam): mesh source/level, first-layer check state and verdicts.
+  Nothing happens without it.
+
+### Changed
+- **Pressure advance is saved per filament** (`filament_pa`, from
+  `LIDAR_PA_CALIBRATE`, `LIDAR_PA_FLOW_CALIBRATE`, `LIDAR_PA_SAVE`,
+  `LIDAR_PA_ANALYZE`) and set by `FILAMENT_APPLY` at print start, instead of
+  one `lidar_pa` restored at boot. A cancelled calibration print goes back
+  to the PA `FILAMENT_APPLY` set (else the config's).
+- First_Layer_Learn leaves failed and excluded objects out: the error is the
+  cell-weighted median of the others; nothing learned when none is left.
+- `_FIRST_LAYER_OFFSET` and `_LIDAR_FLOW_APPLY` are now wrappers of
+  `FILAMENT_APPLY`. `First_Layer_Learn` without an output pin reads
+  `sw_first_layer_learn` in Python too (it did only in the macros).
+
+### Fixed
+- `FIRST_LAYER_SCAN PHASE=after FINAL=1` (END_PRINT) no longer scans on top
+  of a finished multi-layer part when layer 2 never called
+  `_FIRST_LAYER_AFTER` (print_stats' layer count, else the toolhead height),
+  and no after-scan runs with its height below the nozzle.
+
+### Upgrading
+- Link `klipper/filament_store.py` next to `lidar.py`, add `[filament_store]`
+  and call `FILAMENT_APPLY NAME="{params.FILAMENT_NAME|default('')}"
+  TYPE="{params.FILAMENT_TYPE|default('')}"` in START_PRINT after the nozzle
+  touch (replaces `_FIRST_LAYER_OFFSET` + `_LIDAR_FLOW_APPLY`; both still
+  work). Take the new `_LIDAR_SWITCHES`, `First_Layer_Action`,
+  `_LIDAR_PRINT_SCAN` and `_LIDAR_PRINT_CANCEL` from `lidar.example.cfg`;
+  remove the `lidar_pa` lines from your `_LIDAR_SWITCHES_RESTORE`.
+- A saved `lidar_pa` is no longer read: save it for your filament, e.g.
+  `SAVE_VARIABLE VARIABLE=filament_pa VALUE="{'PLA':0.04}"` (the key is the
+  slicer's filament name with spaces as `_`), or recalibrate.
+- Update the helper too (verdicts come from its `fl_analyze`; an older
+  helper gives no verdicts and nothing is excluded).
+- A PA the slicer sends after START_PRINT overrides the saved one: switch
+  PA off in the slicer for filaments with a saved PA.
+
 ## [0.5.2] - 2026-12-07
 
 Runs on the newer Kalico of Simple AF's `nov2026` branch (Kalico
@@ -426,7 +494,8 @@ First public release.
 - Helper service for a second computer, K1 Max boot script, protocol, pinout
   and install docs, offline tests with a fake module.
 
-[Unreleased]: https://github.com/PainfulDirt/FreeTheBeam/compare/v0.5.2...HEAD
+[Unreleased]: https://github.com/PainfulDirt/FreeTheBeam/compare/v0.6.0...HEAD
+[0.6.0]: https://github.com/PainfulDirt/FreeTheBeam/compare/v0.5.2...v0.6.0
 [0.5.2]: https://github.com/PainfulDirt/FreeTheBeam/compare/v0.5.1...v0.5.2
 [0.5.1]: https://github.com/PainfulDirt/FreeTheBeam/compare/v0.5.0...v0.5.1
 [0.5.0]: https://github.com/PainfulDirt/FreeTheBeam/compare/v0.4.0...v0.5.0

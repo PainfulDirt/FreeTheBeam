@@ -67,6 +67,10 @@ normal prints since then.
 | Check skipped (not aborted) when the helper or the driver fails (0.5.0) | offline tests | |
 | Curved plate drift between the scans (0.3.1) | 2026-11-02, two 9-pad prints re-analysed | The bare plate between the pads showed a 40-60 um bowl; taken off as a quadratic surface the pads spread 6.1 / 7.5 um rms instead of 16.2 / 23.3, median 0.204 mm for 0.200 (a contact probe on the pads agreed); a strip-shift print ruled out the laser line itself |
 | `First_Layer_Learn` (Z offset per filament) | in use since 2026-10-31 | |
+| Verdict per object, `First_Layer_Action` (0.6.0) | 2026-12-14, one print (3 pads, a 2.5 mm frame, 0.8 mm single-line walls; PLA Matte on textured PEI) | pads 0.205-0.208 mm for 0.200; frame and thin walls "borderline", nothing excluded or paused. Not tested: thin light parts on a dark plate, a real failed object |
+| Prime outside brim/skirt (`PRINT_MIN` / `PRINT_MAX`, 0.6.0) | offline tests | not yet seen in a print |
+| After-scan gate (no `FINAL=1` scan on a finished part, no scan below the nozzle; 0.6.0) | offline tests | |
+| Filament card (`filament_store.py`: aliases, " vN" fallback, PA per filament; 0.6.0) | 2026-12-14, runs at every print start on the development printer | the PA path not yet seen with a saved PA |
 
 ## Kalico versions
 

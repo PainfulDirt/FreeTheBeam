@@ -1,7 +1,9 @@
 """lidar.example.cfg's _LIDAR_FLOW_APPLY and _LIDAR_PRINT_SCAN rendered like
-Klipper does (jinja2 with { } delimiters): flow per filament from
-LIDAR_PA_FLOW_CALIBRATE FLOW_METHOD=IR|LIDAR or LIDAR_FLOW_SAVE, corrected by
-the first-layer check's later learning (fl_zoffset); the PA/flow print's
+Klipper does (jinja2 with { } delimiters). _LIDAR_FLOW_APPLY is a wrapper of
+filament_store.py's FILAMENT_APPLY now (the flow arithmetic: flow per
+filament corrected by the learned fl_zoffset, clamped, 100 % in the
+calibration print, is tested in test_filament_store.py); key_of() gives the
+key START_PRINT's filament step uses for a slicer name. The PA/flow print's
 bare step in START_PRINT (file prints only).
 Skipped without jinja2."""
 import configparser
@@ -13,6 +15,9 @@ try:
     import jinja2
 except ImportError:  # pragma: no cover
     jinja2 = None
+
+import fake_klipper  # noqa: F401  (klipper/ on sys.path)
+import filament_store  # noqa: E402
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 CFG = os.path.join(HERE, "..", "lidar.example.cfg")
@@ -26,24 +31,22 @@ def macro_source(name):
     return cp.get("gcode_macro " + name, "gcode")
 
 
-def render_flow_apply(variables, params, filename="part.gcode"):
+def render_flow_apply(params):
+    """The (wrapper) macro _LIDAR_FLOW_APPLY rendered: its G-code lines."""
     env = jinja2.Environment("{%", "%}", "{", "}", extensions=["jinja2.ext.do"])
     t = env.from_string(macro_source("_LIDAR_FLOW_APPLY"))
-    out = t.render(params=params, printer={
-        "print_stats": {"filename": filename, "state": "printing"},
-        "save_variables": {"variables": variables}})
-    return [l.strip() for l in out.splitlines() if l.strip()]
-
-
-def m221(lines):
-    return [l for l in lines if l.startswith("M221")]
+    out = t.render(params=params, printer={})
+    return [l.strip() for l in out.splitlines()
+            if l.strip() and not l.strip().startswith("#")]
 
 
 def key_of(name):
-    """The key _LIDAR_FLOW_APPLY looks up (from its SAVE_VARIABLE line)."""
-    lines = render_flow_apply({}, {"FILAMENT_NAME": name})
-    sv = [l for l in lines if "last_filament_name" in l][0]
-    return re.search(r"VALUE=\"'(.*)'\"", sv).group(1)
+    """The key START_PRINT's filament step uses for a slicer name: the
+    FILAMENT_APPLY line _LIDAR_FLOW_APPLY renders, through the plugin's own
+    key rule (filament_store.filament_key)."""
+    line = render_flow_apply({"FILAMENT_NAME": name})[0]
+    got = re.match(r'FILAMENT_APPLY NAME="(.*)" TYPE=""$', line).group(1)
+    return filament_store.filament_key(got)
 
 
 def render_print_scan(filename, fl_check=0):
@@ -80,33 +83,21 @@ class PrintScanTests(unittest.TestCase):
 
 
 @unittest.skipIf(jinja2 is None, "jinja2 not installed")
-class FlowApplyTests(unittest.TestCase):
-    def test_flow_apply_dict(self):
-        v = {"lidar_flow": {"PLA_Matte": {"f": 0.94, "dfdh": 4.3, "z": 0.015,
-                                          "t": "2026-11-08"}},
-             "fl_zoffset": {"PLA_Matte": 0.005}}
-        self.assertEqual(m221(render_flow_apply(v, {"FILAMENT_NAME": "PLA Matte"})),
-                         ["M221 S101.7"])
+class FlowApplyWrapperTests(unittest.TestCase):
+    """The macro only forwards to FILAMENT_APPLY."""
 
-    def test_flow_apply_old_entry(self):
-        self.assertEqual(m221(render_flow_apply(
-            {"lidar_flow": {"PLA": 0.97}}, {"FILAMENT_NAME": "PLA"})), ["M221 S103.1"])
-        self.assertEqual(m221(render_flow_apply({}, {"FILAMENT_NAME": "PLA"})),
-                         ["M221 S100"])
-        v = {"lidar_flow": {"PLA": {"f": 0.95, "dfdh": 4.3, "z": 0.0, "t": "x"}}}
-        self.assertEqual(m221(render_flow_apply(v, {"FILAMENT_NAME": "PLA"})),
-                         ["M221 S105.3"])
+    def test_wrapper_renders_filament_apply(self):
+        self.assertEqual(
+            render_flow_apply({"FILAMENT_NAME": "PLA Matte",
+                               "FILAMENT_TYPE": "PLA"}),
+            ['FILAMENT_APPLY NAME="PLA Matte" TYPE="PLA"'])
+        self.assertEqual(render_flow_apply({}),
+                         ['FILAMENT_APPLY NAME="" TYPE=""'])
 
-    def test_flow_apply_test_print(self):
-        v = {"lidar_flow": {"PLA": 0.9}}
-        self.assertEqual(m221(render_flow_apply(v, {"FILAMENT_NAME": "PLA"},
-                                                "lidar_pa_flow_test.gcode")),
-                         ["M221 S100"])
-
-    def test_flow_apply_clamped(self):
-        v = {"lidar_flow": {"PLA": {"f": 0.70, "dfdh": 4.3, "z": 0.0, "t": "x"}}}
-        self.assertEqual(m221(render_flow_apply(v, {"FILAMENT_NAME": "PLA"})),
-                         ["M221 S125.0"])
+    def test_key_rule(self):
+        self.assertEqual(key_of('PLA "Matte" @My Printer'),
+                         "PLA_Matte_@My_Printer")
+        self.assertEqual(key_of("PLA 'Matte'"), "PLA_Matte")
 
 
 if __name__ == "__main__":

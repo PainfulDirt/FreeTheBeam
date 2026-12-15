@@ -1,7 +1,7 @@
 """Regression (K1 bug hunt 2026-11-16 #13): LIDAR_PA_SAVE refuses a stale
 benchmark. A PA benchmark for filament A, then a normal camera calibration
 that saves filament B's PA: the old prompt's LIDAR_PA_SAVE METHOD=LIDAR must
-be refused, not overwrite lidar_pa with A's value. On the harness of
+be refused, not overwrite filament_pa with A's value. On the harness of
 test_pa_flow.py.
 """
 import unittest
@@ -51,7 +51,7 @@ class StaleBenchmarkSave(unittest.TestCase):
         run_print(L, TESTS="PA", PA_METHOD="IR", FILAMENT_NAME="PETG HF")
         del L.ev[:]
         L.cmd_LIDAR_PA_SAVE(Gcmd(METHOD="LIDAR", FORCE=1))
-        self.assertTrue(any("lidar_pa" in s for s in T.saves(L)), T.saves(L))
+        self.assertTrue(any("filament_pa" in s for s in T.saves(L)), T.saves(L))
 
 
 if __name__ == "__main__":

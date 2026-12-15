@@ -26,7 +26,8 @@ def load_macros():
                 if cp.has_option(s, "gcode"))
 
 
-def render(section, saved, pins=None, params=None, **variables):
+def render(section, saved, pins=None, params=None, fstore=None,
+           **variables):
     env = jinja2.Environment("{%", "%}", "{", "}")
     printer = Status({
         "save_variables": {"variables": saved},
@@ -39,6 +40,8 @@ def render(section, saved, pins=None, params=None, **variables):
         "extruder": {"target": 220.0},
         "lidar": {"first_layer_armed": variables.pop("armed", False)},
     })
+    if fstore is not None:
+        printer["filament_store"] = fstore
     for name, value in (pins or {}).items():
         printer["output_pin " + name] = {"value": value}
     ctx = dict(variables, printer=printer, params=params or {})
@@ -70,13 +73,33 @@ class SwitchesWithoutPins(unittest.TestCase):
         self.assertEqual(render("gcode_macro _LIDAR_PRINT_SCAN", {},
                                 x=0, y0=0, y1=0), [])
 
-    def test_first_layer_learn_from_saved_variable(self):
-        saved = {"sw_first_layer_learn": 1, "fl_zoffset": {"PLA": 0.01}}
-        out = render("gcode_macro _FIRST_LAYER_OFFSET", saved,
-                     params={"FILAMENT_TYPE": "PLA"})
-        self.assertEqual(out[0], "SET_GCODE_OFFSET Z=0.01")
-        self.assertEqual(render("gcode_macro _FIRST_LAYER_OFFSET", {},
-                                params={"FILAMENT_TYPE": "PLA"}), [])
+    def test_old_filament_macros_are_filament_apply(self):
+        # the learned offset and flow moved to filament_store.py (0.6.0);
+        # the 0.5 macro names stay as wrappers
+        for m in ("_FIRST_LAYER_OFFSET", "_LIDAR_FLOW_APPLY"):
+            out = render("gcode_macro " + m, {}, params={
+                "FILAMENT_NAME": "PLA Matte", "FILAMENT_TYPE": "PLA"})
+            self.assertEqual(out, ['FILAMENT_APPLY NAME="PLA Matte"'
+                                   ' TYPE="PLA"'], m)
+
+    def test_first_layer_scan_passes_the_print_area(self):
+        out = render("gcode_macro _LIDAR_PRINT_SCAN",
+                     {"sw_first_layer_check": 1}, x=0, y0=0, y1=0,
+                     params={"PRINT_MIN": "90.5,80", "PRINT_MAX": "200,170"})
+        self.assertTrue(out[-1].endswith(
+            " PRINT_MIN=90.5,80 PRINT_MAX=200,170"), out)
+        out = render("gcode_macro _LIDAR_PRINT_SCAN",
+                     {"sw_first_layer_check": 1}, x=0, y0=0, y1=0,
+                     params={"PRINT_MIN": "90.5,80"})
+        self.assertNotIn("PRINT_MIN", out[-1])
+
+    def test_action_switch_is_restored(self):
+        c = configparser.RawConfigParser(strict=False)
+        c.read(CFG)
+        self.assertIn('"First_Layer_Action": "sw_first_layer_action"',
+                      c.get("gcode_macro _LIDAR_SWITCHES", "variable_map"))
+        self.assertEqual(c.get("output_pin First_Layer_Action", "value"),
+                         "0")
 
 
 
@@ -131,7 +154,8 @@ class CalibrationMacros(unittest.TestCase):
         self.assertTrue(out[0].startswith("RESPOND TYPE=error"), out)
 
     def test_cancelled_calibration_restores_pa(self):
-        out = render("gcode_macro _LIDAR_PRINT_CANCEL", {"lidar_pa": 0.036},
+        out = render("gcode_macro _LIDAR_PRINT_CANCEL", {},
+                     fstore={"key": "PLA", "pa": 0.036, "pa_source": "PLA"},
                      filename="lidar_pa_flow_test.gcode")
         self.assertIn("SET_PRESSURE_ADVANCE ADVANCE=0.036", out)
         self.assertIn("M221 S100", out)

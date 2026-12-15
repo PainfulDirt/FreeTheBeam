@@ -32,8 +32,11 @@ and LiDAR-measured calibrations.
 - **First-layer check** (`FIRST_LAYER_SCAN`). Scans the bare plate before
   the print and the first layer at layer 2, and reports the real thickness
   map (test print: 0.194 mm measured for 0.200 mm sliced), then primes the
-  oozed nozzle before printing on. It can learn the Z offset per filament.
-  [Details](docs/first-layer.md).
+  oozed nozzle before printing on. Each object gets a verdict; optionally
+  (`First_Layer_Action`) objects with nothing on the plate are excluded, or
+  the print pauses when nothing stuck. It can learn the Z offset per
+  filament; flow, Z offset and PA are kept per filament (`filament_store.py`,
+  with aliases). [Details](docs/first-layer.md).
 - **The module's camera** (since 0.4.0, with the helper). Pressure advance
   from photos of printed lines (`LIDAR_PA_FLOW_CALIBRATE`; the LiDAR reads
   thin translucent lines low, the camera measures their width to a few µm),

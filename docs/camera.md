@@ -111,7 +111,7 @@ METHOD=BOTH|IR|LIDAR` (flow bands only); both in one print:
   inside the tested range). `LIDAR` reads the same from the lines'
   cross-sections in the strips (thin translucent lines read low, and on
   black PEI the outer lines may fall outside the usable laser line). Saved
-  as `lidar_pa`.
+  per filament (`filament_pa`), set by `FILAMENT_APPLY` at print start.
 - **Flow (experimental)**: too little flow leaves gaps and a ridge pattern
   at the line spacing; the flow is the first band that is closed and
   smooth. Camera: per band photo (exposure 1000) the dark gaps and the
@@ -121,7 +121,7 @@ METHOD=BOTH|IR|LIDAR` (flow bands only); both in one print:
   read low), roughness and gaps; provisional rule (no real band scans yet):
   the first band within 25 % of the way from the smoothest to the roughest
   band. Nothing is saved when the lowest band already passes or none does.
-  Saved per filament (`lidar_flow`), applied by `_LIDAR_FLOW_APPLY` as
+  Saved per filament (`lidar_flow`), applied by `FILAMENT_APPLY` as
   `M221` at print start; keep the slicer's flow ratio at 1.0 for it.
 - **Benchmark** (`BOTH`, the default for flow): both methods are measured
   and reported, nothing is saved, and Fluidd/Mainsail show a prompt with

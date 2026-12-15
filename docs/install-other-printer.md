@@ -54,9 +54,10 @@ with 1 GB runs both next to Klipper. Check with
 
 ## 3. Klipper config
 
-1. Link the plugin: `ln -sf <repo>/klipper/lidar.py <klipper>/klippy/extras/lidar.py`
-   (mainline Klipper: `klippy/extras`; Kalico: `klippy/plugins`), then
-   restart the Klipper service.
+1. Link the plugins: `ln -sf <repo>/klipper/lidar.py <klipper>/klippy/extras/lidar.py`
+   and the same for `filament_store.py` (saved values per filament,
+   optional) (mainline Klipper: `klippy/extras`; Kalico: `klippy/plugins`),
+   then restart the Klipper service.
 2. Add a `[lidar]` section: start from [`config/generic.cfg`](../config/generic.cfg)
    (every option, commented) or [`config/ender3v3se.cfg`](../config/ender3v3se.cfg)
    (an example with a strain-gauge nozzle touch).

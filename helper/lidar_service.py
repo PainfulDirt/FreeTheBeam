@@ -1016,8 +1016,13 @@ def fl_html(meta, plan, res, tmap):
             out.append(sum(v) / len(v) / 1000.0 - h0 if v else None)
         vals.append(out)
     step = tmap["dx"] * k
-    rows = "".join("<tr><td>%s</td><td>%.3f</td><td>%d</td></tr>" % (
-        o["name"], o["median"], o["cells"]) for o in res["objects"])
+    rows = "".join(
+        "<tr><td>%s</td><td>%s</td><td>%d</td><td>%s</td><td>%s</td></tr>"
+        % (o["name"], "n/a" if o.get("median") is None else
+           "%.3f" % o["median"], o["cells"],
+           "n/a" if o.get("coverage") is None else
+           "%.0f %%" % (o["coverage"] * 100.0),
+           o.get("verdict") or "n/a") for o in res["objects"])
     return ("<!doctype html><meta charset='utf-8'><title>First layer %s"
             "</title><body style='font:14px sans-serif;max-width:900px;"
             "margin:20px auto'><h2>First layer: %.3f mm measured, %.3f mm"
@@ -1025,7 +1030,7 @@ def fl_html(meta, plan, res, tmap):
             " %.0f mm&sup2;; thickness tilt %s;"
             " plate drift between the scans %s.</p><table border=1"
             " cellpadding=4><tr><th>object</th><th>median mm</th><th>cells"
-            "</th></tr>%s</table>%s</body>" % (
+            "</th><th>coverage</th><th>verdict</th></tr>%s</table>%s</body>" % (
                 meta.get("time", ""), res["median"], h0, res["error"],
                 meta.get("file") or "", meta.get("filament_name")
                 or meta.get("filament") or "", meta.get("time", ""),

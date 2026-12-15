@@ -153,13 +153,21 @@
 #       [MARGIN=8], strips 26mm apart ([STRIP_SHIFT=0] moves them, a test),
 #       rows [STEP=2] (coarser until one scan
 #       fits [MAX_TIME=120]s), [HEIGHT=] sliced first layer, FILAMENT_TYPE=,
-#       FILAMENT_NAME=; after (layer 2, or FINAL=1 from END_PRINT for
-#       one-layer prints) retracts [RETRACT=1], lets the nozzle cool by
-#       [COOL=30], scans the same strips and rows, has the helper compute the
-#       thickness map (fl_analyze), heats up and puts the print back. Bed
-#       mesh off during both scans. First_Layer_Learn: half the error per
-#       print (max 0.03mm per print, 0.15mm total) becomes the filament's Z
-#       offset (fl_zoffset), set by _FIRST_LAYER_OFFSET at the next start
+#       FILAMENT_NAME=, [PRINT_MIN=x,y PRINT_MAX=x,y] the slicer's first
+#       layer incl. brim/skirt (the layer-2 prime keeps off it); after
+#       (layer 2, or FINAL=1 from END_PRINT for one-layer prints; never
+#       below the nozzle or on top of a finished part) retracts [RETRACT=1],
+#       lets the nozzle cool by [COOL=30], scans the same strips and rows,
+#       has the helper compute the thickness map (fl_analyze), heats up and
+#       puts the print back. Bed mesh off during both scans. Per object a
+#       verdict: failed (no plastic in its outline), borderline (coverage
+#       < 80 % or median < 0.7 x the height: report only), ok. With the
+#       First_Layer_Action switch on, failed objects are excluded
+#       (EXCLUDE_OBJECT) and the print pauses when none would be left or
+#       nothing stuck at all. First_Layer_Learn: half the error per print
+#       (max 0.03mm per print, 0.15mm total; failed and excluded objects
+#       left out) becomes the filament's Z offset (fl_zoffset), set by
+#       FILAMENT_APPLY (filament_store.py) at the next start
 #   FIRST_LAYER_BIAS [VALUE=] [CLEAR=1] [PLATE=] [FILAMENT=]
 #       the first-layer check's LiDAR bias (LiDAR minus true height, mm) per
 #       plate and filament (fl_bias), taken off before it reports or learns
@@ -181,7 +189,7 @@ import sys
 import time
 
 # FreeTheBeam release (also in driver/lidar_serial.py and CHANGELOG.md)
-VERSION = "0.5.2"
+VERSION = "0.6.0"
 
 ETX = b"\x03"
 NAN = float("nan")
@@ -1342,17 +1350,36 @@ def _rows_in(y0, rows, s, lo, hi):
     return y0, rows
 
 
+def print_area(pmin, pmax):
+    """START_PRINT's PRINT_MIN / PRINT_MAX ("x,y", Orca's
+    first_layer_print_min / _max: the whole first layer incl. brim and
+    skirt, which the exclude_object outlines leave out) -> (x0, y0, x1, y1),
+    or None when missing or not a box."""
+    try:
+        a = [float(v) for v in (pmin or "").split(",")]
+        b = [float(v) for v in (pmax or "").split(",")]
+    except ValueError:
+        return None
+    if len(a) != 2 or len(b) != 2 or not all(
+            math.isfinite(v) for v in a + b) or a[0] > b[0] or a[1] > b[1]:
+        return None
+    return (a[0], a[1], b[0], b[1])
+
+
 def fl_prime_plan(objects, tip, purge, height, flow, fits, margin=8.0,
-                  flick=10.0, min_len=10.0, edge=5.0):
+                  flick=10.0, min_len=10.0, edge=5.0, area=None):
     """Where to prime before layer 2 of the first-layer check: a purge line
     like KAMP's start purge (1 mm of line per mm of filament, at its height
     and speed: flow / 5 mm/s), `margin` mm in front of the objects, else
     left of, right of or behind them; the first side whose line and string
-    flick fits(segments) accepts. None: no objects, nothing to purge or no
-    side fits."""
+    flick fits(segments) accepts. area (x0, y0, x1, y1): the slicer's first
+    layer (brim, skirt), kept clear too. None: no objects, nothing to purge
+    or no side fits."""
     pts = [p for o in objects or [] for p in o["polygon"]]
     if not pts or tip + purge <= 0:
         return None
+    if area:
+        pts = pts + [(area[0], area[1]), (area[2], area[3])]
     x0, x1 = min(p[0] for p in pts), max(p[0] for p in pts)
     y0, y1 = min(p[1] for p in pts), max(p[1] for p in pts)
     cx, cy, h = (x0 + x1) / 2.0, (y0 + y1) / 2.0, max(purge, min_len) / 2.0
@@ -1400,6 +1427,106 @@ def _poly_dist(x, y, poly):
     return best
 
 
+FL_PRINTED = 0.3                 # a cell counts as printed above this x h
+FL_PRINTED_MIN = 0.15            # ... and above this x h, whatever the bias
+FL_NOISE_K = 3.0                 # ... and above this x the bare plate's rms
+FL_MIN_CELLS = 100               # fewer cells in an object: no verdict
+FL_WARN_COVER, FL_WARN_MED = 0.8, 0.7        # borderline below either
+
+
+def _fl_noplastic(o):
+    """No plastic at all in the object's outline: fewer than
+    max(10, min(2 % of its scanned cells, half its scan rows)) cells above
+    the threshold. Holes, recesses and thin walls leave the outline mostly
+    empty without being failed; a single wall puts at least one cell in
+    every row it crosses (its plastic grows with the perimeter, the 2 %
+    with the area)."""
+    return o["any_in"] < max(10, min(0.02 * o["cells_all"],
+                                     0.5 * o["rows_in"]))
+
+
+def fl_verdict(obj, h0, bias, clean):
+    """One object's first-layer verdict: "failed" (no plastic in the whole
+    outline), "borderline" (coverage < 0.8 or median < 0.7 h: a report),
+    "ok", or None (the measurement is not clean, or the outline has < 100
+    scanned cells). obj: the per-object result (cells_all, any_in, coverage,
+    median); the median is the raw LiDAR reading, so the plate's bias
+    (LiDAR minus truth) comes off here."""
+    if not clean or obj["cells_all"] < FL_MIN_CELLS:
+        return None
+    if _fl_noplastic(obj):
+        return "failed"
+    med = obj["median"]
+    if obj["coverage"] < FL_WARN_COVER or (
+            med is not None and med - bias < FL_WARN_MED * h0):
+        return "borderline"
+    return "ok"
+
+
+def _fl_stuck(objs, bare_rms):
+    """Nothing stuck: the bare-plate fit is good and there are measurable
+    objects (>= 100 scanned cells), every one of them without plastic."""
+    big = [o for o in objs if o["cells_all"] >= FL_MIN_CELLS]
+    return bare_rms <= 0.03 and bool(big) and all(
+        _fl_noplastic(o) for o in big)
+
+
+def _fl_set_stuck(objs):
+    for o in objs:
+        if o["cells_all"] >= FL_MIN_CELLS:
+            o["verdict"] = "failed"
+
+
+def _fl_objects(plan, where, tc, lp, ramp, h0, bias, erode, bare_rms):
+    """Per object: cells inside it (>= erode mm from the outline, thickness
+    known), those printed (above max(0.3 h0 + bias, min(3 x bare_rms, 0.5 h0 +
+    bias), 0.15 h0): the floors keep plate noise from counting when the bias
+    pulls the first term to zero, the cap keeps a noisy plate from lifting
+    it above a good thin layer), coverage and the median of the printed ones (None
+    without any); cells_all / any_in the same without the erode margin (the
+    outline may hold holes), rows_in the scan rows holding such a cell. One
+    pass over the cells. `ramp` x the position
+    along the line comes off (callers that already took it off pass 0)."""
+    n = len(plan["objects"])
+    cin, call, many = [0] * n, [0] * n, [0] * n
+    vals = [[] for i in range(n)]
+    # (3 x rms is capped at half the layer: a noisy plate must not lift
+    # the threshold above what a good thin layer reads)
+    thr = max(FL_PRINTED * h0 + bias,
+              min(FL_NOISE_K * bare_rms, 0.5 * h0 + bias),
+              FL_PRINTED_MIN * h0)
+    rows = [0] * n
+    for wrow, trow, lrow in zip(where, tc, lp):
+        _tick()
+        seen = set()
+        for (k, d), v, q in zip(wrow, trow, lrow):
+            if k >= 0 and v == v:
+                if ramp:
+                    v -= ramp * q
+                call[k] += 1
+                seen.add(k)
+                if v > thr:
+                    many[k] += 1
+                if d >= erode:
+                    cin[k] += 1
+                    if v > thr:
+                        vals[k].append(v)
+        for k in seen:
+            rows[k] += 1
+    objs = []
+    for i, o in enumerate(plan["objects"]):
+        w = vals[i]
+        objs.append({"name": o.get("name", str(i)), "cells": len(w),
+                     "cells_in": cin[i], "printed_in": len(w),
+                     "cells_all": call[i], "any_in": many[i],
+                     "rows_in": rows[i],
+                     "coverage": round(len(w) / float(cin[i]), 4)
+                     if cin[i] else 0.0,
+                     "median": round(median(w), 4) if w else None,
+                     "verdict": None})
+    return objs
+
+
 def fl_analyze(plan, before, after, cell=0.5, erode=2.0, bare_gap=3.0,
                coarse=10.0):
     """Thickness of the first layer from the two scans.
@@ -1413,9 +1540,21 @@ def fl_analyze(plan, before, after, cell=0.5, erode=2.0, bare_gap=3.0,
     through the bare-plate cells (further than bare_gap from every object)
     comes off. Printed cells: inside an object, at least `erode` mm from
     its outline (the laser sheet blends ~1.8 mm along Y at edges) and
-    clearly above the plate (> 40 % of the height). Returns (result,
-    map)."""
+    clearly above the plate (> 40 % of the height).
+
+    Per object (res["objects"]): cells_in, printed_in (above 0.3 h + the
+    plan's bias, what the LiDAR reads minus the truth in mm; not below
+    min(3 x the bare plate's rms, 0.5 h + bias) or 0.15 h), coverage, median (None when nothing
+    printed), cells_all / any_in / rows_in (the same over the whole outline,
+    which may hold holes; rows_in = scan rows holding such a cell) and
+    verdict (fl_verdict; res["clean"]; "failed" = no plastic in the outline:
+    any_in < max(10, min(2 % of cells_all, 0.5 x rows_in))). When the result is
+    not clean only for lack of printed cells, with a good bare-plate fit and
+    every measurable object without any plastic, nothing stuck:
+    res["nothing_stuck"], those verdicts "failed" (res["ok"] is False below
+    50 cells). Returns (result, map)."""
     h0 = plan["height"]
+    bias = plan.get("bias") or 0.0
     res = {"ok": False, "height": h0}
     gx = [BIN_MIN + (g + 0.5) * GROUP * BIN for g in range(NGROUPS)]
     use = [g for g in range(NGROUPS) if abs(gx[g]) <= 14.0]
@@ -1565,6 +1704,12 @@ def fl_analyze(plan, before, after, cell=0.5, erode=2.0, bare_gap=3.0,
     if len(printed) < 50:
         res["reason"] = "too few solid first-layer cells (%d): narrow" \
             " lines can't be measured" % (len(printed),)
+        objs = _fl_objects(plan, where, tc, lp, plan.get("line_ramp") or 0.0,
+                           h0, bias, erode, bare_rms)
+        stuck = _fl_stuck(objs, bare_rms)
+        if stuck:
+            _fl_set_stuck(objs)
+        res.update({"objects": objs, "clean": False, "nothing_stuck": stuck})
         return res, None
     # The line reads plastic with a slope along the line that it doesn't
     # have on PEI (PLA: -0.9 um/mm against PEI, measured on 2026-10-29 by
@@ -1594,12 +1739,18 @@ def fl_analyze(plan, before, after, cell=0.5, erode=2.0, bare_gap=3.0,
     def pct(q):
         return v[min(len(v) - 1, int(q * len(v)))]
     med = median(v)
-    objs = []
-    for i, o in enumerate(plan["objects"]):
-        w = [p[2] for p in printed if p[3] == i]
-        if w:
-            objs.append({"name": o.get("name", str(i)), "cells": len(w),
-                         "median": round(median(w), 4)})
+    objs = _fl_objects(plan, where, tc, lp, 0.0, h0, bias, erode, bare_rms)
+    spread = pct(0.95) - pct(0.05) <= 0.15
+    clean = len(printed) >= FL_MIN_CELLS and spread and bare_rms <= 0.03
+    stuck = False
+    if clean:
+        for o in objs:
+            o["verdict"] = fl_verdict(o, h0, bias, clean)
+    elif len(printed) < FL_MIN_CELLS and spread:
+        # only the cell count keeps it from being clean
+        stuck = _fl_stuck(objs, bare_rms)
+        if stuck:
+            _fl_set_stuck(objs)
     # the layer's tilt needs cells in 2+ rows and columns (a narrow part
     # can sit in one scan row: no Y tilt to fit, None)
     tilt = None
@@ -1620,7 +1771,7 @@ def fl_analyze(plan, before, after, cell=0.5, erode=2.0, bare_gap=3.0,
         "p95": round(pct(0.95), 4), "error": round(med - h0, 4),
         "cells": len(printed), "area_mm2": round(len(printed) * cell
                                                  * plan.get("step", 2.0), 1),
-        "objects": objs,
+        "objects": objs, "clean": clean, "nothing_stuck": stuck,
         "tilt_um_per_100mm": [round(tilt[1] * 1e5, 1),
                               round(tilt[2] * 1e5, 1)] if tilt else None,
         # slope along the laser line taken off (um/mm), fitted or not
@@ -3831,8 +3982,10 @@ class Lidar:
         """FALLBACK=1 (START_PRINT): the probe's mesh instead of an error
         when the LiDAR can't do it (service down, objects out of its reach,
         a failed scan), so the print goes on."""
-        if not gcmd.get_int("FALLBACK", 0):
+        fallback = gcmd.get_int("FALLBACK", 0)
+        if not fallback:
             self._bed_mesh_cmd(gcmd)
+            self._report_mesh(gcmd, "lidar")
             return
         try:
             self._bed_mesh_cmd(gcmd)
@@ -3842,6 +3995,45 @@ class Lidar:
                 e, adaptive))
             self.gcode.run_script_from_command(
                 "BED_MESH_CALIBRATE ADAPTIVE=%d" % (adaptive,))
+            self._report_mesh(gcmd, "probe (fallback: %s)" % (e,))
+            return
+        self._report_mesh(gcmd, "lidar")
+
+    def _report(self, step_id, msg="", **values):
+        """A step for an optional start_report plugin (not part of
+        FreeTheBeam; the K1 Max config has one). Nothing
+        happens without the plugin, and a failing report never stops the
+        command that reports."""
+        try:
+            sr = self.printer.lookup_object("start_report", None)
+            if sr is not None:
+                sr.step(step_id, msg, **values)
+        except Exception:
+            logging.exception("lidar: start report step %s failed",
+                              step_id)
+
+    def _report_mesh(self, gcmd, source):
+        """The `mesh` step of LIDAR_BED_MESH, inside a print only (START_PRINT
+        passes FALLBACK=1; also when it was started from a command)."""
+        try:
+            ps = self.printer.lookup_object("print_stats", None)
+            state = ps.get_status(self.reactor.monotonic()).get("state") \
+                if ps is not None else ""
+            if state not in ("printing", "paused") \
+                    and not gcmd.get_int("FALLBACK", 0):
+                return
+            level = None
+            mode = gcmd.get("MODE", None)
+            if mode is not None:
+                level = self.LEVEL_NAMES.get(mode.lower())
+            else:
+                level = gcmd.get_int("LEVEL", 2)
+            values = {"source": source}
+            if level is not None:
+                values["level"] = level
+            self._report("mesh", "", **values)
+        except Exception:
+            logging.exception("lidar: start report mesh step failed")
 
     def _bed_mesh_cmd(self, gcmd):
         if not self.service:
@@ -5092,6 +5284,8 @@ class Lidar:
         if not objs:
             gcmd.respond_info("First-layer check: no objects in the file"
                               " (label objects in the slicer), skipped")
+            self._report("fl_check", "no objects in the file (label objects"
+                         " in the slicer)", armed=0)
             return
         height = gcmd.get_float("HEIGHT", 0.2, above=0.04, maxval=1.0)
         z = self.scan_z + height
@@ -5114,6 +5308,8 @@ class Lidar:
         if plan is None:
             gcmd.respond_info("First-layer check: the objects are out of the"
                               " LiDAR's reach, skipped")
+            self._report("fl_check", "the objects are out of the LiDAR's"
+                         " reach", armed=0)
             return
         # STRIP_SHIFT (mm, test): every strip moved sideways, so the parts
         # are seen by other places along the line (centre vs ends)
@@ -5127,9 +5323,12 @@ class Lidar:
                                      for x in plan["strips"]], z)
         except self.printer.command_error as e:
             gcmd.respond_info("First-layer check: skipped (%s)" % (e,))
+            self._report("fl_check", str(e), armed=0)
             return
         ps = self.printer.lookup_object("print_stats", None)
-        self.fl = dict(plan, z=z, height=height, objects=objs,
+        # the slicer's whole first layer (brim, skirt): the prime keeps off it
+        area = print_area(gcmd.get("PRINT_MIN", ""), gcmd.get("PRINT_MAX", ""))
+        self.fl = dict(plan, z=z, height=height, objects=objs, area=area,
                        id=time.strftime("%Y%m%d-%H%M%S"),
                        filament=gcmd.get("FILAMENT_TYPE", "") or "",
                        filament_name=gcmd.get("FILAMENT_NAME", "") or "",
@@ -5145,6 +5344,7 @@ class Lidar:
             # the (optional) check is lost
             self.fl = None
             gcmd.respond_info("First-layer check: skipped (%s)" % (e,))
+            self._report("fl_check", str(e), armed=0)
             return
         self.fl["armed"] = True
         self.fl["temps_before"] = self._temps()
@@ -5155,6 +5355,8 @@ class Lidar:
                 len(plan["strips"]), plan["strips"][0], plan["strips"][-1],
                 plan["y0"], plan["y1"], plan["step"],
                 self.reactor.monotonic() - t0))
+        self._report("fl_check", "bare plate scanned, %d strips" % (
+            len(plan["strips"]),), armed=1)
 
     FL_PRIME_RETRACT = 0.5   # mm, after the prime line (like the line purge)
 
@@ -5179,7 +5381,8 @@ class Lidar:
                 return True
             except self.printer.command_error:
                 return False
-        p = fl_prime_plan(fl.get("objects"), tip, purge, height, flow, fits)
+        p = fl_prime_plan(fl.get("objects"), tip, purge, height, flow, fits,
+                          area=fl.get("area"))
         if p is None:
             return None
         gm = self.printer.lookup_object("gcode_move")
@@ -5197,6 +5400,28 @@ class Lidar:
             self.FL_PRIME_RETRACT, p["fx"], p["fy"], max(lift, 1.0)))
         return p
 
+    FL_FINAL_A2 = ("First-layer check: not run at the end of a multi-layer"
+                   " print (layer 2 never called _FIRST_LAYER_AFTER)")
+
+    def _fl_final_ok(self, fl, pos_z):
+        """May FIRST_LAYER_SCAN PHASE=after FINAL=1 (END_PRINT) scan? Only
+        after a one-layer print: when the layer 2 hook never ran, the
+        toolhead is on top of the finished part and the scan height is
+        below it. print_stats' layer count wins when it is counting
+        (current_layer >= 1); a file that sets TOTAL_LAYER but never
+        CURRENT_LAYER leaves it 0, then the toolhead Z decides.
+        -> (ok, console message when not ok)"""
+        ps = self.printer.lookup_object("print_stats", None)
+        info = {}
+        if ps is not None:
+            info = ps.get_status(self.reactor.monotonic()).get("info") or {}
+        cur = info.get("current_layer")
+        if isinstance(cur, int) and not isinstance(cur, bool) and cur >= 1:
+            ok = cur <= 1
+        else:
+            ok = pos_z <= fl["height"] + 0.5
+        return ok, ("" if ok else self.FL_FINAL_A2)
+
     def _fl_after(self, gcmd):
         fl = self.fl
         if fl is None or not fl.get("armed"):
@@ -5213,6 +5438,19 @@ class Lidar:
                               % (state,))
             self.fl = None
             return
+        gm = self.printer.lookup_object("gcode_move")
+        pos = gm.get_status(self.reactor.monotonic())["gcode_position"]
+        # never drive the nozzle down into the print: FINAL only after a
+        # one-layer print, and no after-scan below the nozzle (A2, R2-01)
+        ok, why = self._fl_final_ok(fl, pos[2]) if final else (True, "")
+        if ok and fl["z"] < pos[2] - 0.05:
+            ok, why = False, ("First-layer check: skipped, the scan height"
+                              " Z%.2f is below the nozzle (Z%.2f)"
+                              % (fl["z"], pos[2]))
+        if not ok:
+            gcmd.respond_info(why)
+            self.fl = None
+            return
         fl["armed"] = False
         retract = gcmd.get_float("RETRACT", 1.0, minval=0.0, maxval=3.0)
         cool = gcmd.get_float("COOL", 30.0, minval=0.0, maxval=80.0)
@@ -5225,8 +5463,6 @@ class Lidar:
         heater = self.printer.lookup_object("toolhead").get_extruder() \
             .get_heater()
         target = heater.get_status(self.reactor.monotonic())["target"]
-        gm = self.printer.lookup_object("gcode_move")
-        pos = gm.get_status(self.reactor.monotonic())["gcode_position"]
         t0 = self.reactor.monotonic()
         res = None
         # the slicer's first-layer limits are still active here (accel 3000
@@ -5306,11 +5542,150 @@ class Lidar:
             self.fl = None
         gcmd.respond_info("First-layer check: print paused %.0fs for the"
                           " scan" % (self.reactor.monotonic() - t0,))
+        if res:
+            self._fl_finish(gcmd, res, final)
         return res
 
+    # ------------------------------------------- acting on the verdicts
+    def _fl_status(self):
+        """exclude_object's status: (objects, excluded names, upper case)."""
+        eo = self.printer.lookup_object("exclude_object", None)
+        st = eo.get_status(self.reactor.monotonic()) if eo is not None \
+            else {}
+        return (st.get("objects") or [],
+                set(str(n).upper() for n in st.get("excluded_objects") or []))
+
+    def _switch_on(self, pin, var):
+        """A switch: the output pin of that name, else (mainline Klipper
+        without virtual pins) the saved variable; neither = off."""
+        sw = self.printer.lookup_object("output_pin " + pin, None)
+        if sw is not None:
+            return sw.get_status(self.reactor.monotonic()).get(
+                "value", 0) > 0
+        try:
+            return float(self._saved().get(var) or 0) > 0
+        except (TypeError, ValueError):
+            return False
+
+    def _fl_action_on(self):
+        """First_Layer_Action (off = report only)."""
+        return self._switch_on("First_Layer_Action", "sw_first_layer_action")
+
+    def _fl_finish(self, gcmd, res, final):
+        """After the check, the print restored: act on the verdicts (not at
+        the end of the print, not with First_Layer_Action off) and record
+        them for the start report. The print goes on whatever happens here."""
+        out = {"excluded": [], "paused": False}
+        try:
+            on = self._fl_action_on()
+            if not final and on:
+                out = self._fl_act(gcmd, res)
+            elif any(o.get("verdict") == "failed"
+                     for o in res.get("objects") or []) or \
+                    res.get("nothing_stuck"):
+                gcmd.respond_info(
+                    "First-layer check: %s, nothing excluded or paused"
+                    % ("end of the print" if final else
+                       "First_Layer_Action is off"))
+            objs = res.get("objects") or []
+            sr = self.printer.lookup_object("start_report", None)
+            if sr is not None and objs:
+                sr.add_event("first_layer", {
+                    "verdicts": dict((str(o.get("name")), o.get("verdict"))
+                                     for o in objs),
+                    "excluded": out["excluded"], "paused": out["paused"],
+                    "nothing_stuck": bool(res.get("nothing_stuck"))})
+        except Exception:
+            logging.exception("lidar: first-layer action failed")
+
+    def _fl_run(self, gcmd, script):
+        """One command of the action; a failure is said, never raised."""
+        try:
+            self.gcode.run_script_from_command(script)
+            return True
+        except self.printer.command_error as e:
+            gcmd.respond_info("First-layer check: %s failed (%s)" % (
+                script.split()[0], e))
+            return False
+
+    def _fl_pause(self, gcmd, msg):
+        gcmd.respond_info(msg)
+        ps = self.printer.lookup_object("print_stats", None)
+        state = ps.get_status(self.reactor.monotonic()).get("state") \
+            if ps is not None else "printing"
+        if state == "paused":
+            return True
+        return state == "printing" and self._fl_run(gcmd, "PAUSE")
+
+    def _fl_act(self, gcmd, res):
+        """Exclude the objects with nothing on the plate, pause when no
+        object would be left (or nothing stuck at all). Only objects that
+        are in exclude_object's list and not yet excluded count. A result
+        of an older service (no verdicts) changes nothing. Always the
+        console says what was decided and how to turn it off.
+        -> {"excluded": [names], "paused": bool}"""
+        out = {"excluded": [], "paused": False}
+        objs = res.get("objects") or []
+        if not any("verdict" in o for o in objs):
+            return out
+        listed, excluded = self._fl_status()
+        names = [str(o.get("name")) for o in listed
+                 if str(o.get("name")).upper() not in excluded]
+        if not names:
+            return out
+        by = dict((str(o.get("name")).upper(), o) for o in objs)
+        failed = [n for n in names
+                  if (by.get(n.upper()) or {}).get("verdict") == "failed"]
+        off = " (turn this off: the First_Layer_Action switch)"
+        if res.get("nothing_stuck"):
+            out["paused"] = self._fl_pause(
+                gcmd, "First-layer check: nothing stuck to the plate (%s):"
+                " print paused, nothing excluded; look at the plate, RESUME"
+                " or CANCEL_PRINT%s" % (self.FL_STUCK_TEXT, off))
+        elif failed and len(failed) == len(names):
+            out["paused"] = self._fl_pause(
+                gcmd, "First-layer check: %s failed (no plastic found in"
+                " the outline), no object would be left: print paused,"
+                " nothing excluded; look at the plate, RESUME or"
+                " CANCEL_PRINT%s" % (", ".join(failed), off))
+        else:
+            for n in failed:
+                o = by[n.upper()]
+                if not self._fl_run(gcmd, "EXCLUDE_OBJECT NAME=%s" % (n,)):
+                    continue
+                out["excluded"].append(n)
+                gcmd.respond_info(
+                    "First-layer check: %s failed, excluded from the print:"
+                    " no plastic found in its outline (%d cells scanned,"
+                    " %.0f %% covered, median %s). A thin light part on a"
+                    " dark plate can be missed by the LiDAR%s" % (
+                        n, o.get("cells_all", 0),
+                        (o.get("coverage") or 0.0) * 100,
+                        "%.3fmm" % o["median"] if o.get("median")
+                        is not None else "none", off))
+        return out
+
+    def _fstore(self):
+        """The filament card plugin (klipper/filament_store.py) or None."""
+        return self.printer.lookup_object("filament_store", None)
+
+    def _fs_lookup(self, dataset, key, plate=None):
+        """A filament's saved value of a data set: through the plugin (alias
+        and " vN" hits count), else by the exact key. None = nothing saved."""
+        fs = self._fstore()
+        if fs is not None:
+            return fs.lookup(dataset, key, plate)[0]
+        table = self._saved().get(dataset) or {}
+        if dataset == "fl_bias":
+            table = table.get(plate) or {} if plate else {}
+        return table.get(key)
+
     def _fl_key(self, fl):
-        return self._filament_key(
-            fl.get("filament_name") or fl.get("filament") or "unknown")
+        name = fl.get("filament_name") or fl.get("filament") or ""
+        fs = self._fstore()
+        if fs is not None:
+            return fs.key(name, "")
+        return self._filament_key(name) or "unknown"
 
     def _fl_analyze(self, gcmd):
         fl = self.fl
@@ -5329,6 +5704,11 @@ class Lidar:
         ramp = self._fl_ramp_for(key)
         if ramp is not None:
             plan["line_ramp"] = ramp
+        plate = self._saved().get("lidar_plate")
+        # the LiDAR's bias on this plate and filament counts in which cells
+        # are printed and in each object's verdict
+        bias = self._fl_bias_for(plate, key)
+        plan["bias"] = 0.0 if bias is None else bias
         try:
             res = self._svc({"cmd": "fl_analyze", "fl": fl["id"],
                              "plan": plan, "meta": meta},
@@ -5341,8 +5721,10 @@ class Lidar:
         if not res.get("ok"):
             gcmd.respond_info("First-layer check: no result (%s)"
                               % (res.get("reason"),))
+            if res.get("nothing_stuck"):
+                gcmd.respond_info("  nothing stuck: " + self.FL_STUCK_TEXT)
+                self._fl_say_verdicts(gcmd, res)
             return res
-        plate = self._saved().get("lidar_plate")
         bias = self._fl_apply_bias(res, plate, key)
         h = fl["height"]
         tl = res.get("tilt_um_per_100mm")
@@ -5362,12 +5744,40 @@ class Lidar:
                 "  LiDAR bias %+.3fmm for %s on %s taken off (read %.3fmm;"
                 " FIRST_LAYER_BIAS)" % (bias, key, plate, res["median_raw"]))
         for o in res["objects"][:6]:
-            gcmd.respond_info("  %s: %.3fmm (%d cells)" % (
-                o["name"], o["median"], o["cells"]))
-        self._fl_feedback(gcmd, res, meta["z_offset"])
+            gcmd.respond_info("  %s: %s (%d cells%s)%s" % (
+                o["name"], "%.3fmm" % o["median"] if o.get("median")
+                is not None else "no plastic", o["cells"],
+                ", %.0f %% covered" % (o["coverage"] * 100)
+                if o.get("coverage") is not None else "",
+                ", " + o["verdict"] if o.get("verdict") else ""))
+        if res.get("nothing_stuck"):
+            gcmd.respond_info("  nothing stuck: " + self.FL_STUCK_TEXT)
+        self._fl_say_verdicts(gcmd, res)
+        self._fl_feedback(gcmd, res, meta["z_offset"], self._fl_status()[1])
         if res.get("html"):
             gcmd.respond_info("  report: %s on the helper" % (res["html"],))
         return res
+
+    FL_STUCK_TEXT = "no plastic found on any object (bare plate fit good)"
+
+    def _fl_say_verdicts(self, gcmd, res):
+        """One line: the objects by verdict. A result without verdict keys
+        comes from a lidar service older than this plugin."""
+        objs = res.get("objects") or []
+        if not objs:
+            return
+        if not any("verdict" in o for o in objs):
+            gcmd.respond_info("  verdict not available (the lidar service"
+                              " is older than this plugin: update the helper)")
+            return
+        groups = []
+        for v, label in (("failed", "failed"),
+                         ("borderline", "borderline"), ("ok", "ok"),
+                         (None, "no verdict")):
+            n = [str(o.get("name")) for o in objs if o.get("verdict") == v]
+            if n:
+                groups.append("%s: %s" % (label, ", ".join(n)))
+        gcmd.respond_info("  verdicts - " + "; ".join(groups))
 
     # the laser line's slope along itself on plastic (fl_analyze's line ramp,
     # um/mm, PLA ~ -0.9): the last FL_RAMP_KEEP fits per filament; their
@@ -5376,7 +5786,7 @@ class Lidar:
 
     def _fl_ramp_for(self, key):
         """This filament's line ramp (mm per mm) or None."""
-        vals = (self._saved().get("fl_line_ramp") or {}).get(key) or []
+        vals = self._fs_lookup("fl_line_ramp", key) or []
         return median(vals) / 1000.0 if vals else None
 
     def _fl_ramp_store(self, key, res):
@@ -5404,7 +5814,7 @@ class Lidar:
     def _fl_bias_for(self, plate, key):
         if not plate:
             return None
-        v = ((self._saved().get("fl_bias") or {}).get(plate) or {}).get(key)
+        v = self._fs_lookup("fl_bias", key, plate)
         return None if v is None else float(v)
 
     def _fl_apply_bias(self, res, plate, key):
@@ -5418,7 +5828,8 @@ class Lidar:
             if res.get(k) is not None:
                 res[k] = round(res[k] - b, 4)
         for o in res.get("objects") or []:
-            o["median"] = round(o["median"] - b, 4)
+            if o.get("median") is not None:     # None: nothing printed
+                o["median"] = round(o["median"] - b, 4)
         res["bias"] = b
         return b
 
@@ -5469,18 +5880,42 @@ class Lidar:
     # FL_MAX in total (mm), only from a clean measurement
     FL_RATE, FL_STEP, FL_MAX = 0.5, 0.03, 0.15
 
-    def _fl_feedback(self, gcmd, res, applied):
-        e = res["error"]
+    def _fl_learn_error(self, res, skip):
+        """The error to learn from. Objects that failed (no plastic) or
+        are excluded are left out: the error is then the cell-weighted
+        mean of the other objects' medians minus the sliced height. None =
+        nothing left; res["error"] when nothing is left out."""
+        objs = res.get("objects") or []
+        skip = set(str(n).upper() for n in skip or ())
+        out = [o for o in objs if o.get("verdict") == "failed"
+               or str(o.get("name")).upper() in skip]
+        if not out:
+            return res["error"], []
+        keep = [o for o in objs if o not in out
+                and o.get("median") is not None and o.get("cells")]
+        names = [str(o.get("name")) for o in out]
+        if not keep:
+            return None, names
+        w = float(sum(o["cells"] for o in keep))
+        return sum(o["median"] * o["cells"] for o in keep) / w \
+            - res["height"], names
+
+    def _fl_feedback(self, gcmd, res, applied, skip=()):
+        e, left_out = self._fl_learn_error(res, skip)
+        if e is None:
+            gcmd.respond_info("  Z offset now %+.3f; nothing to learn from:"
+                              " every object failed or is excluded"
+                              % (applied,))
+            return
         good = (res["cells"] >= 100 and res["p95"] - res["p05"] <= 0.15
                 and abs(e) <= 0.15 and res["drift"]["bare_rms"] <= 0.03)
         gcmd.respond_info(
-            "  Z offset now %+.3f; for %.3fmm it would be %+.3f (%s)" % (
+            "  Z offset now %+.3f; for %.3fmm it would be %+.3f (%s%s)" % (
                 applied, res["height"], applied - e,
                 "measurement clean" if good else "measurement too noisy or"
-                " too far off to learn from"))
-        sw = self.printer.lookup_object("output_pin First_Layer_Learn", None)
-        on = sw is not None and sw.get_status(
-            self.reactor.monotonic()).get("value", 0) > 0
+                " too far off to learn from",
+                "; without " + ", ".join(left_out) if left_out else ""))
+        on = self._switch_on("First_Layer_Learn", "sw_first_layer_learn")
         if not (on and good):
             return
         key = self._fl_key(self.fl)
@@ -5658,14 +6093,11 @@ class Lidar:
             raise gcmd.error("LiDAR PA: %s" % (res.get("reason"),))
         pa = res["pa"]
         if gcmd.get_int("APPLY", 1):
-            # kept for the loaded filament: restored at boot, cleared by
-            # your UNLOAD_FILAMENT macro
-            self.gcode.run_script_from_command(
-                "SET_PRESSURE_ADVANCE ADVANCE=%.4f\n"
-                "SAVE_VARIABLE VARIABLE=lidar_pa VALUE=%.4f" % (pa, pa))
-        gcmd.respond_info(
-            "LiDAR pressure advance: %.4f (kept until UNLOAD_FILAMENT)"
-            % (pa,))
+            # saved for the test's filament (filament_pa), set now
+            self._pf_save_pa(self._pf_key(test), res, "LiDAR")
+        else:
+            gcmd.respond_info("LiDAR pressure advance: %.4f (not saved)"
+                              % (pa,))
 
     def _pa_local(self, gcmd, test):
         base = self.scans.get(gcmd.get("BASE"))
@@ -5949,7 +6381,11 @@ class Lidar:
                 "pa": [round(pa0 + i * pas, 4) for i in range(lines)],
                 "dirs": [1 if i % 2 == 0 else -1 for i in range(lines)],
                 "segments": segs, "fast": fast, "slow": slow,
-                "height": height, "width": width}
+                "height": height, "width": width,
+                # the PA is saved for this filament (filament_pa)
+                "filament_name": gcmd.get("FILAMENT_NAME", "").strip() or str(
+                    self._saved().get("last_filament_name") or ""),
+                "filament_type": gcmd.get("FILAMENT_TYPE", "").strip()}
         if not os.path.isdir(self.data_dir):
             os.makedirs(self.data_dir)
         with open(os.path.join(self.data_dir, "pa_test.json"), "w") as f:
@@ -6142,12 +6578,12 @@ class Lidar:
                      or []] + [l for m in sorted(flows)
                                for l in flows[m].get("report") or []]:
             say(line)
+        key, method = self._pf_key(t), r.get("flow_method")
         if pa is not None and pa.get("ok"):
-            self._pf_save_pa(pa, r.get("pa_method"))
+            self._pf_save_pa(key, pa, r.get("pa_method"))
             self._bench_supersede("pa")
         elif pa is not None:
             say("LiDAR PA not saved: %s" % (pa.get("reason"),))
-        key, method = self._pf_key(t), r.get("flow_method")
         if method in ("ir", "lidar"):
             fl = r.get("flow") or {}
             if fl.get("ok"):
@@ -6165,12 +6601,19 @@ class Lidar:
         if r.get("html"):
             say("LiDAR calibration report: %s" % (r["html"],))
 
-    def _pf_save_pa(self, pa, how):
+    def _pf_save_pa(self, key, pa, how):
+        """Save a calibrated PA for this filament (filament_pa[key]; the
+        exact key, START_PRINT's FILAMENT_APPLY finds it) and set it now."""
+        saved = dict(self._saved().get("filament_pa") or {})
+        saved[key] = round(pa["pa"], 4)
         self.gcode.run_script_from_command(
             "SET_PRESSURE_ADVANCE ADVANCE=%.4f\n"
-            "SAVE_VARIABLE VARIABLE=lidar_pa VALUE=%.4f" % (pa["pa"], pa["pa"]))
-        self.gcode.respond_info("LiDAR pressure advance: %.4f (%s, kept until"
-                                " UNLOAD_FILAMENT)" % (pa["pa"], how))
+            'SAVE_VARIABLE VARIABLE=filament_pa VALUE="%s"' % (
+                pa["pa"], repr(saved).replace(" ", "")))
+        self.gcode.respond_info(
+            "LiDAR pressure advance: %.4f for %s (%s, saved for this"
+            " filament, used from the next START_PRINT)" % (
+                pa["pa"], key, how))
 
     BENCH_FILE = "flow_benchmark.json"
     BENCH_WHAT = (("pa", "PA", "LIDAR_PA_SAVE", lambda v: "%.4f" % v["pa"]),
@@ -6295,7 +6738,8 @@ class Lidar:
 
     def cmd_LIDAR_PA_SAVE(self, gcmd):
         b, method, v = self._bench_pick(gcmd, "pa")
-        self._pf_save_pa(v, {"ir": "camera", "lidar": "LiDAR"}[method])
+        self._pf_save_pa(b["key"], v,
+                         {"ir": "camera", "lidar": "LiDAR"}[method])
         self._bench_saved(b, "pa")
 
     def cmd_LIDAR_FLOW_SAVE(self, gcmd):
