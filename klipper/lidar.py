@@ -3470,7 +3470,7 @@ class Lidar:
         ref = getattr(getattr(bm, "bmc", None), "zero_ref_pos", None)
         z = self.scan_z
         xo, yo = self._xo(z), self._yo(z)
-        pos = toolhead.get_position()
+        pos = self._gcode_position()
         try:
             if not ref:
                 ref = self._area_centre(gcmd, z)
@@ -3775,7 +3775,7 @@ class Lidar:
         corner is left."""
         err = self.printer.command_error
         xo, yo = self._xo(z), self._yo(z)
-        pos = self.printer.lookup_object("toolhead").get_position()
+        pos = self._gcode_position()
         home = spots[0]
         try:
             self._check_reach(gcmd, [(pos[0] + xo, pos[1] + yo,
@@ -4081,7 +4081,7 @@ class Lidar:
         sx = px + w / 2.0                          # the strip (laser X)
         sy0, sy1 = py - self.PURGE_SCAN_PAD, py + d + self.PURGE_SCAN_PAD
         xo, yo = self._xo(z), self._yo(z)
-        pos = self.printer.lookup_object("toolhead").get_position()
+        pos = self._gcode_position()
         try:
             # the patch itself and its prime line in front (nozzle), then
             # the scan strip and the moves to it (laser coordinates at z)
@@ -5408,6 +5408,12 @@ class Lidar:
         if sk is None:
             return list(p)
         return sk.calc_skew(list(p) + [0.0])[:3]
+
+    def _gcode_position(self):
+        """Where the toolhead is, in G-code coordinates (what _check_reach
+        takes): its own position has the skew correction in it."""
+        p = self.printer.lookup_object("toolhead").get_position()
+        return self._unskewed(p[:3]) + list(p[3:])
 
     def _unskewed(self, p):
         """G-code position of toolhead (trapq) position p: the trapq has

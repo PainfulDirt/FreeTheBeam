@@ -7,6 +7,14 @@ between minor versions).
 
 ## [Unreleased]
 
+### Fixed
+- Pre-flight, soak and purge check with a skew correction: a move from
+  where the toolhead stood took the toolhead's skew-corrected position as
+  a G-code one and skewed it again, so near the travel limit (after a mesh
+  that ended at the back right) the pre-flight skipped its check at scan
+  height ("X306.2 Y286.4 (X307.2 ... with the skew correction), outside
+  its travel"), and the soak or the purge patch were refused.
+
 ## [0.7.0] - 2026-12-23
 
 Brings FreeTheBeam up to the development K1 Max's state of 2026-12-21: the
