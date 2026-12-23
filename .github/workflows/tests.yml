@@ -23,7 +23,7 @@ jobs:
         # pillow are the helper's camera analysis (helper only)
         run: pip install jinja2 numpy pillow
       - name: Compile
-        run: python -m compileall -q driver klipper helper
+        run: python -m compileall -q driver klipper helper installer
       - name: Driver tests
         run: python -m unittest discover -s driver/tests -v
       - name: Klipper plugin tests
@@ -32,5 +32,7 @@ jobs:
         run: python -m unittest discover -s helper/tests -v
       - name: Host install test
         run: python -m unittest discover -s host/tests -v
+      - name: Installer tests
+        run: python -m unittest discover -s installer/tests -v
       - name: Shell syntax
         run: sh -n k1max/lidar-start.sh && sh -n helper/install.sh && sh -n host/install.sh
