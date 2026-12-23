@@ -108,6 +108,21 @@ deployed there the same way and checked on the K1 Max without moving it.
 | Pre-flight at scan height after a move to the back right, with the skew correction | 2026-12-23, K1 Max | 0.7.0 skipped it (the start position skewed twice); fixed after 0.7.0: coverage 0.99 |
 | Raised plastic in the first-layer check | offline tests + 4 real first-layer maps | 0 / 0 / 0 / 1 cells above 0.4 mm on clean 0.2 mm prints (8 needed) |
 
+## 1.0.0: the installer
+
+The installer (`sh install.sh`) was not run for real on the development
+printer: it would have replaced that printer's own copy of the plugin and
+its setup. What ran instead:
+
+| Feature | Tested | Result |
+|---|---|---|
+| Installer tests (fake roots for a K1 and a Klipper host, a fake Moonraker) | 2026-12-23, Python 3.8.20 and 3.12 | 260 tests pass; the other suites pass on Python 3.8 too |
+| `install.sh`, `get.sh`, `k1max/lidar-start.sh` | 2026-12-23 | parse in BusyBox `sh` (the K1's) and dash |
+| `install --dry-run` on the K1 Max (a manual install, mid-print) | 2026-12-23 | refused without `--replace` (the manual `[lidar]`); with it nothing changed, the driver and Klipper restarts left for after the print |
+| `check` on the K1 Max | 2026-12-23 | lists the manual install's links, exit 1 |
+| `helper 192.168.1.28 --dry-run` on the Raspberry Pi | 2026-12-23 | nothing changed; `install` there (no Klipper) refused with a message |
+| A real install on a Klipper host: Debian 12 with systemd, mainline Klipper (Linux MCU) and Moonraker, in a container, no display, no LiDAR attached | 2026-12-23 | plugin links, udev rule, `lidar-direct`, `lidar-helper` and `freethebeam` units enabled and running, Moonraker restarted with no warnings and the update manager entry, Klipper ready; `LIDAR_STATUS` and `LIDAR_SETUP_CHECK` answer (driver and service ok); the webcam added and removed; `upgrade` kept an edited `lidar.cfg` (new version as `lidar.cfg.new`); `uninstall` left the files as before the install, apart from the moved `freethebeam/` and Klipper's empty `variables.cfg` |
+
 ## Not tested
 
 - Any other printer, LiDAR firmware or firmware stack. Since 0.3.0 the code

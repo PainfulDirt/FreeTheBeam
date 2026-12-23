@@ -7,7 +7,7 @@ between minor versions).
 
 ## [Unreleased]
 
-## [1.0.0] - unreleased
+## [1.0.0] - 2026-12-23
 
 One command sets FreeTheBeam up: `sh install.sh` asks which printer, where
 the LiDAR sits on the toolhead and where the analysis runs, then writes the
@@ -26,6 +26,13 @@ manual install guides stay for those who want to do it by hand.
   preset reaches an install only through a fresh one (`sh install.sh
   uninstall`, then `sh install.sh`) or an answers file, not through
   `upgrade`.
+  On a Klipper host Moonraker's update manager restarts the driver and the
+  helper after an update (through a small `freethebeam` service), and the
+  installer restarts Moonraker when its config changed (only when the
+  printer is idle).
+  Tested on Python 3.8 to 3.12, BusyBox `sh` and dash, with dry runs on a K1
+  Max and a Raspberry Pi and a real install on a Klipper host; see
+  [tested.md](docs/tested.md).
 
 ### Changed
 - `_LIDAR_START_PRINT_MESH` passes the caller's other parameters on to the
