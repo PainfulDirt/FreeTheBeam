@@ -1,5 +1,5 @@
-"""LiDAR plugin robustness (W3): checked service replies (L1), the laser off
-after a failed scan end (L2). Run from the repo root:
+"""LiDAR plugin robustness: checked service replies, the laser off
+after a failed scan end. Run from the repo root:
 
     python3 -m unittest discover -s klipper/tests -p 'test_lidar_robust.py'
 """
@@ -249,7 +249,7 @@ class TestFirstLayerAfter(unittest.TestCase):
 
 class TestLaserOffAfterFailedEnd(unittest.TestCase):
     """The service switches the laser off at "end": when that request fails
-    the plugin switches it off at the driver itself (L2)."""
+    the plugin switches it off at the driver itself."""
 
     def setUp(self):
         self.lidar, self.printer = make_lidar()
@@ -298,7 +298,7 @@ class TestLaserOffAfterFailedEnd(unittest.TestCase):
 
 
 class TestMeshRestore(unittest.TestCase):
-    """A failed LiDAR mesh leaves the old mesh active (L10)."""
+    """A failed LiDAR mesh leaves the old mesh active."""
 
     def setUp(self):
         self.lidar, self.printer = make_lidar()
@@ -357,7 +357,7 @@ def _frame(dist_um, n=5):
 
 
 class TestTiming(unittest.TestCase):
-    """LIDAR_TIMING keeps each frame's median distance only (L9)."""
+    """LIDAR_TIMING keeps each frame's median distance only."""
 
     def setUp(self):
         self.lidar, self.printer = make_lidar()
@@ -403,12 +403,8 @@ class TestTiming(unittest.TestCase):
             self.assertAlmostEqual(lat, 0.2, places=3)
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class TestNozzleWait(unittest.TestCase):
-    """The LiDAR mesh's touches wait for a cooling nozzle too (C2)."""
+    """The LiDAR mesh's touches wait for a cooling nozzle too."""
 
     def test_wait_script_cooling(self):
         self.assertEqual(
@@ -457,7 +453,7 @@ class TestNozzleWait(unittest.TestCase):
 
 
 class TestTimingSaved(unittest.TestCase):
-    """A saved lidar_timing is used only when it is plausible (L8)."""
+    """A saved lidar_timing is used only when it is plausible."""
 
     def _timing(self, t):
         lidar, printer = make_lidar(
@@ -487,7 +483,7 @@ class TestTimingSaved(unittest.TestCase):
 
 class TestCallRaw(unittest.TestCase):
     """A request is not sent again after a timeout, nor ever for the
-    controls that act on the hardware (L11)."""
+    controls that act on the hardware."""
 
     def setUp(self):
         self.lidar, self.printer = make_lidar()
@@ -539,7 +535,7 @@ class TestCallRaw(unittest.TestCase):
 
 
 class TestScanNames(unittest.TestCase):
-    """LIDAR_SCAN refuses a NAME that is not a plain file name (L13)."""
+    """LIDAR_SCAN refuses a NAME that is not a plain file name."""
 
     def test_lidar_scan_bad_name(self):
         lidar, printer = make_lidar()
@@ -570,7 +566,7 @@ class TestScanNames(unittest.TestCase):
 
 
 class TestCheckReach(unittest.TestCase):
-    """_check_reach asks keep_out.check_segment, the public API (W2)."""
+    """_check_reach asks keep_out.check_segment, the public API."""
 
     def setUp(self):
         self.lidar, self.printer = make_lidar()
@@ -622,3 +618,7 @@ class TestCheckReach(unittest.TestCase):
     def test_check_reach_without_keep_out(self):
         del self.printer.objects["keep_out"]
         self.lidar._check_reach(gcmd(self.printer), self.segs)
+
+
+if __name__ == "__main__":
+    unittest.main()

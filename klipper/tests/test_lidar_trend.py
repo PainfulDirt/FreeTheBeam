@@ -158,7 +158,7 @@ class TestServiceTrendPage(unittest.TestCase):
             page = f.read()
         self.assertIn("lidar_x_offset", polylines(page))
         self.assertIn("<rect", page)
-        # mode 0640 (group k1lidar: the service's own group, W6 reads it)
+        # mode 0640 (group k1lidar, the service's own group, may read it)
         self.assertEqual(stat.S_IMODE(os.stat(self.page).st_mode), 0o640)
         self.assertEqual([n for n in os.listdir(self.tmp)
                           if n.endswith(".tmp")], [])

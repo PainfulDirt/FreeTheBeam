@@ -209,7 +209,7 @@ class Service:
     # ~0.75 MB); one PA+flow calibration print makes 14, and the scans of
     # the running calibration job (pf_*) are never evicted
     KEEP_SCANS = 16
-    # SKEW_SCAN strips kept until skew_analyze (L3): rows as float32
+    # SKEW_SCAN strips kept until skew_analyze: rows as float32
     # (580 bins: 2.3 kB a row, a list of floats was ~18 kB), at most
     # SKEW_MAX_ROWS rows in one set and SKEW_MAX_SETS sets (oldest dropped)
     SKEW_MAX_ROWS = 2000
@@ -1115,7 +1115,7 @@ class Service:
 
     def _bands_lidar(self, test, job):
         if not self.raw_files:
-            # --profile printer keeps no raw captures (L12)
+            # --profile printer keeps no raw captures
             return {"ok": False, "reason": "flow check needs a helper"
                     " computer (raw captures)", "report": []}
         import lidar_bands as lb
@@ -1595,7 +1595,7 @@ def fill_rows(frames, y0, y1, step):
     return ys, rows
 
 
-# a request line longer than this (no newline yet) is refused (L5)
+# a request line longer than this (no newline yet) is refused
 LINE_LIMIT = 4 * 1024 * 1024
 
 

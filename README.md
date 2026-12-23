@@ -37,6 +37,16 @@ and LiDAR-measured calibrations.
   the print pauses when nothing stuck. It can learn the Z offset per
   filament; flow, Z offset and PA are kept per filament (`filament_store.py`,
   with aliases). [Details](docs/first-layer.md).
+- **Print checks** (hooks for START_PRINT and the layer change, each off
+  by default). A pre-flight check of the LiDAR before a print
+  (`LIDAR_PREFLIGHT`; a failure only skips the LiDAR steps), debris on the
+  plate from the print's own scans (`LIDAR_PLATE_CHECK`), a bed soak that
+  waits until the heated bed stops moving (`LIDAR_SOAK`), a purge patch
+  whose thickness shows how far the Z offset is off (`LIDAR_PURGE_CHECK`)
+  and a report-only check of the tops mid-print (`LIDAR_LAYER_CHECK`). The
+  first-layer check also learns a correction map per plate, and the helper
+  draws the LiDAR's values over time on a trend page (`LIDAR_TREND`).
+  [Details](docs/commands.md#print-checks).
 - **The module's camera** (since 0.4.0, with the helper). Pressure advance
   from photos of printed lines (`LIDAR_PA_FLOW_CALIBRATE`; the LiDAR reads
   thin translucent lines low, the camera measures their width to a few µm),
@@ -137,6 +147,7 @@ The tests use a simulated module and printer, no hardware:
 python3 -m unittest discover -s driver/tests
 python3 -m unittest discover -s klipper/tests
 python3 -m unittest discover -s helper/tests
+python3 -m unittest discover -s host/tests
 ```
 
 The macro tests need jinja2, the camera tests numpy and PIL (they skip

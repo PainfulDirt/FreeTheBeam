@@ -1,4 +1,4 @@
-"""helper/lidar-bridge.py survives accept() and socket option errors (L6);
+"""helper/lidar-bridge.py survives accept() and socket option errors;
 k1max/lidar-start.sh keeps it running in a supervisor loop. Ported from the
 development K1 Max's tests (2026-12-21; there the addresses come from a
 network file, here from k1max/helper-ip). Run from the repo root:

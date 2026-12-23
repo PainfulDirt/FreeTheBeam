@@ -171,6 +171,27 @@
 #   FIRST_LAYER_BIAS [VALUE=] [CLEAR=1] [PLATE=] [FILAMENT=]
 #       the first-layer check's LiDAR bias (LiDAR minus true height, mm) per
 #       plate and filament (fl_bias), taken off before it reports or learns
+#   LIDAR_TREND  the trend page on the helper (trend.html): saved values,
+#       pre-flight and print-check records, the active mesh
+#
+# Print checks (hooks in lidar.example.cfg, each behind a switch, off by
+# default; none of them raises, a LiDAR problem never stops the print except
+# LIDAR_PLATE_CHECK ABORT=1 on debris):
+#   LIDAR_PREFLIGHT [PLATE=] [FILAMENT_NAME=] [FILAMENT_TYPE=]
+#       [FIRST_LAYER_HEIGHT=] [NOZZLE=]  service, module temperature, self
+#       test and line coverage at the zero reference; preflight_ok for 3 h;
+#       keeps the parameters as the print's job context
+#   LIDAR_SOAK [BED_TEMP=] [SPOTS=] [INTERVAL=40] [THRESHOLD=0.012]
+#       [SETTLED=2] [MAX_CHECKS=18] [FALLBACK=0]  waits until the heated bed
+#       stops moving (home spot and mesh corners); soak_fallback_gcode when
+#       the LiDAR can't
+#   LIDAR_PLATE_CHECK [PLATE=] [THRESHOLD=0.10] [ABORT=1]  debris in this
+#       job's scans, a different plate (exposure)
+#   LIDAR_PURGE_CHECK PRINT_MIN= PRINT_MAX= [HEIGHT=] [APPLY=1]
+#       [FALLBACK="..."]  purge patch (_LIDAR_PURGE_PATCH) beside the print,
+#       its thickness against the first layer: how far the Z offset is off
+#   LIDAR_LAYER_CHECK [LAYER=]  mid-print: one strip per object, tops more
+#       than 0.8 mm low or 0.3 mm high reported (report only, at most 60 s)
 #
 # Copy or symlink into klippy/plugins (see docs/install-k1max.md).
 # Part of FreeTheBeam, https://github.com/PainfulDirt/FreeTheBeam
@@ -2630,7 +2651,7 @@ class Lidar:
             now = self.reactor.monotonic()
             if now > end:
                 # socket.timeout (an OSError): _call_raw never resends after
-                # a timeout, the driver may still be working on it (L11)
+                # a timeout, the driver may still be working on it
                 raise socket.timeout("timeout")
             # wait without blocking the reactor
             self.reactor.pause(now + 0.002)
@@ -2663,7 +2684,7 @@ class Lidar:
             "LiDAR: no answer from the driver (%s, %s). Is it running?"
             " (k1max/lidar-start.sh)" % (self._driver(), err))
 
-    # controls that act on the hardware: never sent twice (L11)
+    # controls that act on the hardware: never sent twice
     NO_RESEND = ("self_test", "ir_photo")
 
     def _call_raw(self, msg, timeout=10.0):
@@ -2729,7 +2750,7 @@ class Lidar:
         if t and lidar_checks.valid_timing(t):
             return float(t[0]), float(t[2]), float(t[3]), "LIDAR_TIMING"
         if t:
-            # a zero or reversed window would break every scan (L8)
+            # a zero or reversed window would break every scan
             key = (self._driver(), level)
             if key not in self._timing_ignored:
                 self._timing_ignored.add(key)
@@ -4519,7 +4540,7 @@ class Lidar:
         y1, one frame per point, moving in X and Y between them (sparse bed
         meshes); a missed point stays empty. speed: mm/s between rows.
         job: the PA/flow calibration job, sent with "begin" so the service
-        ties the scan's raw file to it (L12).
+        ties the scan's raw file to it.
         """
         toolhead = self.printer.lookup_object("toolhead")
         mcu = self.printer.lookup_object("mcu")
@@ -4592,7 +4613,7 @@ class Lidar:
                    "captures": 1, "level": level}
             if job is not None:
                 # the calibration job: the service ties the scan's raw file
-                # to it (L12)
+                # to it
                 req["job"] = job
             if path is None:
                 req["grid"] = [y0, y1, step]
@@ -4661,7 +4682,7 @@ class Lidar:
     def _scan_end(self, name):
         """End the service's scan `name`; the service switches the laser off
         then. When that request fails (service gone, timeout), switch it off
-        at the driver here (L2). Never raises: called in the scans' finally
+        at the driver here. Never raises: called in the scans' finally
         blocks, where their own error has to go on."""
         try:
             self._svc({"cmd": "end", "name": name}, timeout=60.0)
@@ -4795,7 +4816,7 @@ class Lidar:
                     self._send(frame_msg)
                     in_flight = True
                 # keep only the median: the raw frames of a long run
-                # would pile up megabytes (L9)
+                # would pile up megabytes
                 frames.append((pt, self._median_dist(raw)))
                 if last:
                     break
@@ -5631,7 +5652,7 @@ class Lidar:
         m = self.mesh_max_count
         return min(max(nx, 4), m), min(max(ny, 4), m)
 
-    # what is read from the service's mesh replies (L1): the reply holds a
+    # what is read from the service's mesh replies: the reply holds a
     # result; an ok result its matrix and range, a fine one (levels 4, 5)
     # also tilt and seams, and the touch correction and the two-direction
     # lag when they are there
@@ -5692,7 +5713,7 @@ class Lidar:
         bm = self.printer.lookup_object("bed_mesh")
         start = self.reactor.monotonic()
         # the scan moves must not follow the old mesh; a mesh that fails
-        # leaves the old one active (L10), as before the command
+        # leaves the old one active, as before the command
         old_mesh = bm.get_mesh()
         bm.set_mesh(None)
         loaded = False
@@ -7293,7 +7314,7 @@ class Lidar:
         return self._fkey(fl.get("filament_name") or fl.get("filament")
                           or "")
 
-    # what is read from an ok fl_analyze result (L1): here, and in
+    # what is read from an ok fl_analyze result: here, and in
     # _fl_feedback (FL_FEEDBACK_SPEC); every object needs a name and cells
     FL_RESULT_SPEC = (
         ("median", lidar_checks.NUMBER), ("error", lidar_checks.NUMBER),

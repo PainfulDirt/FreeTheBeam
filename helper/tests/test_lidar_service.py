@@ -1,6 +1,6 @@
-"""LiDAR service (helper/lidar_service.py): bounded SKEW_SCAN memory (L3),
-the flow-band files tied to their calibration job (L12), the request line
-limit and deny by default (L5), trend_log. Ported from the development K1
+"""LiDAR service (helper/lidar_service.py): bounded SKEW_SCAN memory,
+the flow-band files tied to their calibration job, the request line
+limit and deny by default, trend_log. Ported from the development K1
 Max's tests (2026-12-21). Run from the repo root:
 
     python3 -m unittest discover -s helper/tests -p 'test_lidar_service.py'
@@ -74,7 +74,7 @@ class _ServiceCase(unittest.TestCase):
 
 
 class TestSkewMemory(_ServiceCase):
-    """SKEW_SCAN rows as float32 arrays, rows and sets capped (L3)."""
+    """SKEW_SCAN rows as float32 arrays, rows and sets capped."""
 
     def _strip(self, sk, scan="s", first=False):
         return self.svc.handle({"cmd": "skew_strip", "sk": sk, "scan": scan,
@@ -154,7 +154,7 @@ _TEST = {"strips": [{"name": "pf_band1", "x": 100.0}],
 
 
 class TestBandJob(_ServiceCase):
-    """The flow check reads only band files of its own job (L12)."""
+    """The flow check reads only band files of its own job."""
 
     def test_begin_writes_job_into_raw_header(self):
         self.svc.handle({"cmd": "begin", "name": "pf_band1", "x": 100.0,
