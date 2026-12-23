@@ -61,6 +61,13 @@ class SwitchesWithoutPins(unittest.TestCase):
         out = render("gcode_macro _LIDAR_START_PRINT_MESH", {})
         self.assertEqual(out, ["BED_MESH_CALIBRATE ADAPTIVE=1"])
 
+    def test_probe_mesh_keeps_the_callers_other_params(self):
+        # Simple AF's _START_PRINT_BED_MESH calls BED_MESH_CALIBRATE with
+        # START_PRINT=1; the installer's hook puts this macro in its place
+        out = render("gcode_macro _LIDAR_START_PRINT_MESH", {},
+                     params={"ADAPTIVE": "0", "START_PRINT": "1"})
+        self.assertEqual(out, ["BED_MESH_CALIBRATE ADAPTIVE=0 START_PRINT=1"])
+
     def test_pin_wins_over_saved_variable(self):
         out = render("gcode_macro _LIDAR_START_PRINT_MESH",
                      {"sw_lidar_mesh": 0}, pins={"LiDAR_Mesh": 1.0})
