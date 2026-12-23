@@ -225,14 +225,14 @@ class StepTests(unittest.TestCase):
         L = self.started(variables={"fl_zoffset": {"PLA_Matte": 0.005}})
         self.run_all(L)
         s = saves(L)
-        self.assertIn("SAVE_VARIABLE VARIABLE=filament_pa VALUE=\"{'PLA_Matte':0.042}\"", "\n".join(s))
+        self.assertIn("SAVE_VARIABLE VARIABLE=filament_pa VALUE=\"{'PLA_Matte|0.4':0.042}\"", "\n".join(s))
         flow = [x for x in s if "lidar_flow" in x][0]
         val = eval(flow.split("VALUE=", 1)[1].strip('"'))
-        self.assertEqual(val["PLA_Matte"]["f"], 0.9615)
-        self.assertEqual(val["PLA_Matte"]["dfdh"], 0.0)
-        self.assertEqual(val["PLA_Matte"]["z"], 0.005)
-        self.assertEqual(val["PLA_Matte"]["src"], "ir")
-        self.assertIn("t", val["PLA_Matte"])
+        self.assertEqual(val["PLA_Matte|0.4"]["f"], 0.9615)
+        self.assertEqual(val["PLA_Matte|0.4"]["dfdh"], 0.0)
+        self.assertEqual(val["PLA_Matte|0.4"]["z"], 0.005)
+        self.assertEqual(val["PLA_Matte|0.4"]["src"], "ir")
+        self.assertIn("t", val["PLA_Matte|0.4"])
         self.assertIsNone(L.pf)
 
     def test_pa_only_saves_only_pa(self):
@@ -250,7 +250,7 @@ class StepTests(unittest.TestCase):
         s = saves(L)
         self.assertEqual(len(s), 1)
         val = eval(s[0].split("VALUE=", 1)[1].strip('"'))
-        self.assertEqual(val["PLA_Matte"]["src"], "lidar")
+        self.assertEqual(val["PLA_Matte|0.4"]["src"], "lidar")
         self.assertFalse([e for e in L.ev if e[0] == "gcode"
                           and "SET_PRESSURE_ADVANCE" in e[1]])
 
@@ -267,8 +267,8 @@ class StepTests(unittest.TestCase):
         del L.ev[:]
         L.cmd_LIDAR_FLOW_SAVE(Gcmd(METHOD="LIDAR"))
         val = eval(saves(L)[0].split("VALUE=", 1)[1].strip('"'))
-        self.assertEqual(val["PLA_Matte"]["f"], 1.0)
-        self.assertEqual(val["PLA_Matte"]["src"], "lidar")
+        self.assertEqual(val["PLA_Matte|0.4"]["f"], 1.0)
+        self.assertEqual(val["PLA_Matte|0.4"]["src"], "lidar")
         self.assertIn("action:prompt_end", "\n".join(
             e[1] for e in L.ev if e[0] == "gcode"))
 
@@ -281,7 +281,7 @@ class StepTests(unittest.TestCase):
         self.assertEqual([e[1] for e in L.ev if e[0] == "scan"], ["pf_pa_scan"])
         self.assertFalse([e for e in L.ev if e == ("svc", "photo")])
         L.cmd_LIDAR_PA_FLOW_STEP(Gcmd(STEP="ANALYZE"))
-        self.assertIn("SAVE_VARIABLE VARIABLE=filament_pa VALUE=\"{'PLA_Matte':0.038}\"",
+        self.assertIn("SAVE_VARIABLE VARIABLE=filament_pa VALUE=\"{'PLA_Matte|0.4':0.038}\"",
                       "\n".join(saves(L)))
 
     def test_pa_flow_benchmark_asks_for_both(self):
@@ -298,7 +298,7 @@ class StepTests(unittest.TestCase):
         del L.ev[:]
         L.cmd_LIDAR_PA_SAVE(Gcmd(METHOD="LIDAR"))
         g = "\n".join(e[1] for e in L.ev if e[0] == "gcode")
-        self.assertIn("SAVE_VARIABLE VARIABLE=filament_pa VALUE=\"{'PLA_Matte':0.038}\"", g)
+        self.assertIn("SAVE_VARIABLE VARIABLE=filament_pa VALUE=\"{'PLA_Matte|0.4':0.038}\"", g)
         self.assertIn("SET_PRESSURE_ADVANCE ADVANCE=0.0380", g)
         self.assertNotIn("LIDAR_PA_SAVE", g)
         self.assertIn("LIDAR_FLOW_SAVE METHOD=IR", g)
@@ -359,9 +359,10 @@ class StepTests(unittest.TestCase):
         L.cmd_LIDAR_PA_FLOW_STEP(Gcmd(STEP="ANALYZE"))
         flow = [x for x in saves(L) if "lidar_flow" in x][0]
         val = eval(flow.split("VALUE=", 1)[1].strip('"'))
-        # START_PRINT gets the name with " turned into ' (lidar_pa_flow._q)
+        # START_PRINT gets the name with " turned into ' (lidar_pa_flow._q);
+        # FILAMENT_APPLY without NOZZLE= and no saved nozzle: the 0.4 key
         self.assertEqual(list(val), [test_flow_apply.key_of(
-            name.replace('"', "'"))])
+            name.replace('"', "'")) + "|0.4"])
 
 
 class GenericTests(unittest.TestCase):

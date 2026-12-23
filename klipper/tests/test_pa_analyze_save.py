@@ -29,7 +29,7 @@ class PaAnalyzeSave(unittest.TestCase):
         analyze(L, {"filament_name": "PLA Matte", "filament_type": "PLA"})
         s = "\n".join(T.saves(L))
         self.assertIn("SAVE_VARIABLE VARIABLE=filament_pa VALUE="
-                      "\"{'PETG':0.05,'PLA_Matte':0.0412}\"", s)
+                      "\"{'PETG':0.05,'PLA_Matte|0.4':0.0412}\"", s)
         self.assertNotIn("lidar_pa", s)
         self.assertTrue(any(e[0] == "gcode" and
                             "SET_PRESSURE_ADVANCE ADVANCE=0.0412" in e[1]
@@ -38,7 +38,7 @@ class PaAnalyzeSave(unittest.TestCase):
     def test_old_layout_without_a_filament(self):
         L = T.make()
         analyze(L, {})
-        self.assertIn("'unknown':0.0412", "\n".join(T.saves(L)))
+        self.assertIn("'unknown|0.4':0.0412", "\n".join(T.saves(L)))
 
     def test_apply_0_saves_nothing(self):
         L = T.make()

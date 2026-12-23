@@ -22,7 +22,11 @@ class FakeStore:
         self.calls = []
 
     def key(self, name, ftype=""):
-        return filament_store.filament_key(name, ftype)
+        # the full key with the nozzle (no nozzle saved: 0.4)
+        k = filament_store.filament_key(name, ftype)
+        if filament_store.split_key(k)[1] is None:
+            k += "|0.4"
+        return k
 
     def lookup(self, dataset, key, plate=None):
         self.calls.append((dataset, key, plate))
@@ -89,10 +93,11 @@ class Reads(unittest.TestCase):
             L = make({}, plugin)
             self.assertEqual(L._fl_key({"filament_name": 'PLA "Matte" @My'
                                         ' Printer', "filament": "PLA"}),
-                             "PLA_Matte_@My_Printer", plugin)
+                             "PLA_Matte_@My_Printer|0.4", plugin)
             self.assertEqual(L._fl_key({"filament_name": "",
-                                        "filament": "PLA"}), "PLA", plugin)
-            self.assertEqual(L._fl_key({}), "unknown", plugin)
+                                        "filament": "PLA"}), "PLA|0.4",
+                             plugin)
+            self.assertEqual(L._fl_key({}), "unknown|0.4", plugin)
 
 
 class Writes(unittest.TestCase):

@@ -87,7 +87,7 @@ came out "borderline", nothing excluded.
 
 With the `First_Layer_Learn` switch on, each clean check moves the
 filament's Z offset by half its error (at most 0.03 mm per print and 0.15 mm
-in total). The offsets are stored per filament name in `fl_zoffset`
+in total). The offsets are stored per filament name and nozzle in `fl_zoffset`
 (`variables.cfg`) and applied by `FILAMENT_APPLY` (`filament_store.py`)
 after the nozzle touch at the next start. A check counts as clean with at
 least 100 cells, a p05-p95 spread of ≤ 0.15 mm, an error of ≤ 0.15 mm and a
@@ -124,7 +124,8 @@ one.
    - START_PRINT gets the first-layer height and the filament
      (OrcaSlicer: `FIRST_LAYER_HEIGHT=[initial_layer_print_height]
      FILAMENT_TYPE={filament_type[initial_extruder]}
-     FILAMENT_NAME="{filament_settings_id[initial_extruder]}"`), and for a
+     FILAMENT_NAME="{filament_settings_id[initial_extruder]}"
+     NOZZLE=[nozzle_diameter]`; values are kept per nozzle), and for a
      prime that keeps off brim and skirt the whole first layer
      (`PRINT_MIN={first_layer_print_min[0]},{first_layer_print_min[1]}
      PRINT_MAX={first_layer_print_max[0]},{first_layer_print_max[1]}`),

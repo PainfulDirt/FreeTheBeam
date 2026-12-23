@@ -1,6 +1,9 @@
 """filament_store.py: per-filament saved values (flow, PA, first-layer Z
-offset, line ramp, LiDAR bias) by name, with aliases and a " vN" fallback,
-applied at START_PRINT by FILAMENT_APPLY; FILAMENT_ALIAS, FILAMENT_STATUS.
+offset, line ramp, LiDAR bias) by name and nozzle ("<name>|0.4"; keys from
+0.6.0 without a nozzle are the 0.4 nozzle's), with aliases and a " vN"
+fallback, applied at START_PRINT by FILAMENT_APPLY; FILAMENT_ALIAS,
+FILAMENT_STATUS. More (nozzle keys, clamps, export) in
+test_filament_store_nozzle.py.
 
 Fakes for the printer, gcode (records scripts and console lines),
 save_variables, output_pin First_Layer_Learn, print_stats and an optional
@@ -42,6 +45,9 @@ class Gcmd:
         return CmdError(msg)
 
     def respond_info(self, msg, log=True):
+        self.gcode.out.append(msg)
+
+    def respond_raw(self, msg):
         self.gcode.out.append(msg)
 
 
@@ -128,6 +134,9 @@ class Config:
     def get_printer(self):
         return self.printer
 
+    def get(self, name, default=None):
+        return default
+
 
 def make(variables=None, **kw):
     pr = Printer(variables if variables is not None else {}, **kw)
@@ -165,37 +174,58 @@ class KeyTests(unittest.TestCase):
 
     def test_store_key(self):
         _, store = make()
-        self.assertEqual(store.key('PLA "X"', "PETG"), "PLA_X")
-        self.assertEqual(store.key("", "PETG"), "PETG")
+        self.assertEqual(store.key('PLA "X"', "PETG"), "PLA_X|0.4")
+        self.assertEqual(store.key("", "PETG"), "PETG|0.4")
 
 
 class ResolveTests(unittest.TestCase):
-    T = {"A": 1, "B": 2}
+    T = {"A|0.4": 1, "B|0.4": 2}
 
     def test_resolve_order(self):
         r = fs.resolve
-        self.assertEqual(r(self.T, "A", {}), (1, "A", "exact"))
-        self.assertEqual(r(self.T, "X", {"X": "B"}), (2, "B", "alias"))
-        self.assertEqual(r(self.T, "A_v2", {}), (1, "A", "version"))
+        self.assertEqual(r(self.T, "A|0.4", {}), (1, "A|0.4", "exact"))
+        self.assertEqual(r(self.T, "X|0.4", {"X": "B"}),
+                         (2, "B|0.4", "alias"))
+        self.assertEqual(r(self.T, "A_v2|0.4", {}), (1, "A|0.4", "version"))
         # an exact entry beats the alias
-        self.assertEqual(r({"A": 1, "X": 3}, "X", {"X": "A"}), (3, "X", "exact"))
+        self.assertEqual(r({"A|0.4": 1, "X|0.4": 3}, "X|0.4", {"X": "A"}),
+                         (3, "X|0.4", "exact"))
         # the alias beats the version rule
-        self.assertEqual(r(self.T, "A_v3", {"A_v3": "B"}), (2, "B", "alias"))
-        self.assertEqual(r(self.T, "Q", {}), (None, None, None))
-        self.assertEqual(r(self.T, "Q_v2", {"Q": "A"}), (None, None, None))
+        self.assertEqual(r(self.T, "A_v3|0.4", {"A_v3": "B"}),
+                         (2, "B|0.4", "alias"))
+        self.assertEqual(r(self.T, "Q|0.4", {}), (None, None, None))
+        self.assertEqual(r(self.T, "Q_v2|0.4", {"Q": "A"}),
+                         (None, None, None))
+        # another nozzle has its own values
+        self.assertEqual(r(self.T, "A|0.6", {}), (None, None, None))
+
+    def test_old_keys_are_the_04_nozzle(self):
+        # 0.6.0 saved keys without a nozzle: read for 0.4 only, after the
+        # new keys, with the same three rules
+        old = {"A": 1, "B": 2}
+        r = fs.resolve
+        self.assertEqual(r(old, "A|0.4", {}), (1, "A", "legacy"))
+        self.assertEqual(r(old, "X|0.4", {"X": "B"}), (2, "B", "legacy"))
+        self.assertEqual(r(old, "A_v2|0.4", {}), (1, "A", "legacy"))
+        self.assertEqual(r(old, "A|0.6", {}), (None, None, None))
+        self.assertEqual(r({"A": 1, "A|0.4": 5}, "A|0.4", {}),
+                         (5, "A|0.4", "exact"))
 
     def test_alias_one_level_only(self):
         # X -> Y, Y -> A: X does not reach A
-        self.assertEqual(fs.resolve({"A": 1}, "X", {"X": "Y", "Y": "A"}),
+        self.assertEqual(fs.resolve({"A|0.4": 1}, "X|0.4",
+                                    {"X": "Y", "Y": "A"}),
                          (None, None, None))
 
     def test_alias_to_missing_falls_through_to_version(self):
-        self.assertEqual(fs.resolve({"A": 1}, "A_v2", {"A_v2": "Z"}),
-                         (1, "A", "version"))
+        self.assertEqual(fs.resolve({"A|0.4": 1}, "A_v2|0.4", {"A_v2": "Z"}),
+                         (1, "A|0.4", "version"))
 
     def test_version_needs_digits(self):
-        self.assertEqual(fs.resolve({"A": 1}, "A_vx", {}), (None, None, None))
-        self.assertEqual(fs.resolve({"A": 1}, "A_v12", {}), (1, "A", "version"))
+        self.assertEqual(fs.resolve({"A|0.4": 1}, "A_vx|0.4", {}),
+                         (None, None, None))
+        self.assertEqual(fs.resolve({"A|0.4": 1}, "A_v12|0.4", {}),
+                         (1, "A|0.4", "version"))
 
     def test_none_value_is_a_miss(self):
         self.assertEqual(fs.resolve({"A": None}, "A", {}), (None, None, None))
@@ -216,10 +246,18 @@ class FlowFactorTests(unittest.TestCase):
 
 class ApplyTests(unittest.TestCase):
     def test_apply_matte_v2(self):
+        pr, _ = make({"lidar_flow": {MATTE_KEY + "|0.4": 0.9615}})
+        scripts, out = apply(pr, NAME=MATTE + " v2")
+        self.assertEqual(m221(scripts), ["M221 S104.0"])
+        self.assertIn("from %s|0.4 (alias of %s_v2|0.4)"
+                      % (MATTE_KEY, MATTE_KEY), out)
+        # a 0.6.0 key (no nozzle) is the 0.4 nozzle's
         pr, _ = make({"lidar_flow": {MATTE_KEY: 0.9615}})
         scripts, out = apply(pr, NAME=MATTE + " v2")
         self.assertEqual(m221(scripts), ["M221 S104.0"])
-        self.assertIn("from %s (alias of %s_v2)" % (MATTE_KEY, MATTE_KEY), out)
+        self.assertIn("from %s (old key, 0.4 nozzle)" % (MATTE_KEY,), out)
+        scripts, out = apply(pr, NAME=MATTE + " v2", NOZZLE="0.6")
+        self.assertEqual(m221(scripts), ["M221 S100.0"])
 
     def test_flow_dict_with_learned_offset(self):
         v = {"lidar_flow": {"PLA_Matte": {"f": 0.94, "dfdh": 4.3, "z": 0.015,
@@ -267,7 +305,8 @@ class ApplyTests(unittest.TestCase):
         pr, _ = make({"lidar_flow": {"PETG": 1.0}})
         scripts, _ = apply(pr, TYPE="PETG")
         self.assertEqual(m221(scripts), ["M221 S100.0"])
-        self.assertEqual(pr.objs["filament_store"].get_status(0)["key"], "PETG")
+        self.assertEqual(pr.objs["filament_store"].get_status(0)["key"],
+                         "PETG|0.4")
 
     def test_offset(self):
         pr, _ = make({"fl_zoffset": {"PLA": 0.03}}, learn=1)
@@ -286,18 +325,18 @@ class ApplyTests(unittest.TestCase):
         self.assertIn("nothing saved for PLA", out)
 
     def test_offset_by_version(self):
-        pr, _ = make({"fl_zoffset": {"PLA": -0.02}})
+        pr, _ = make({"fl_zoffset": {"PLA|0.4": -0.02}})
         scripts, out = apply(pr, NAME="PLA v3")
         self.assertIn("SET_GCODE_OFFSET Z=-0.020", scripts)
-        self.assertIn("alias of PLA_v3", out)
+        self.assertIn("alias of PLA_v3|0.4", out)
 
     def test_pa(self):
-        pr, store = make({"filament_pa": {"PLA": 0.0404}})
+        pr, store = make({"filament_pa": {"PLA|0.4": 0.0404}})
         scripts, _ = apply(pr, NAME="PLA")
         st = store.get_status(0)
         self.assertEqual(st["pa"], 0.0404)
-        self.assertEqual(st["key"], "PLA")
-        self.assertEqual(st["pa_source"], "PLA")
+        self.assertEqual(st["key"], "PLA|0.4")
+        self.assertEqual(st["pa_source"], "PLA|0.4")
         self.assertIn("SET_PRESSURE_ADVANCE ADVANCE=0.0404 FORCE=1", scripts)
         # none saved: no PA line, status empty
         pr, store = make({})
@@ -305,7 +344,7 @@ class ApplyTests(unittest.TestCase):
         st = store.get_status(0)
         self.assertIsNone(st["pa"])
         self.assertIsNone(st["pa_source"])
-        self.assertEqual(st["key"], "PLA")
+        self.assertEqual(st["key"], "PLA|0.4")
         self.assertFalse([s for s in scripts if "PRESSURE" in s])
 
     def test_pa_by_alias_source(self):
@@ -322,15 +361,16 @@ class ApplyTests(unittest.TestCase):
         scripts, _ = apply(pr, CLEAR=1)
         self.assertEqual(scripts, [])
         self.assertEqual(store.get_status(0),
-                         {"key": None, "pa": None, "pa_source": None})
+                         {"key": None, "nozzle": 0.4, "pa": None,
+                          "pa_source": None})
 
     def test_last_filament_name(self):
         pr, _ = make({"last_filament_name": "PETG"})
         scripts, _ = apply(pr, NAME="PLA Matte")
-        self.assertIn("SAVE_VARIABLE VARIABLE=last_filament_name VALUE=\"'PLA_Matte'\"",
-                      scripts)
+        self.assertIn("SAVE_VARIABLE VARIABLE=last_filament_name"
+                      " VALUE=\"'PLA_Matte|0.4'\"", scripts)
         # unchanged: not saved again; no NAME (type only): not saved
-        pr, _ = make({"last_filament_name": "PLA_Matte"})
+        pr, _ = make({"last_filament_name": "PLA_Matte|0.4"})
         self.assertFalse([s for s in apply(pr, NAME="PLA Matte")[0]
                           if "last_filament_name" in s])
         pr, _ = make({"last_filament_name": "PETG"})
@@ -428,31 +468,40 @@ class AliasCmdTests(unittest.TestCase):
 
 class LookupTests(unittest.TestCase):
     def test_bias_by_plate(self):
-        pr, store = make({"fl_bias": {"dark_plate": {"PLA": -0.037}}})
-        self.assertEqual(store.lookup("fl_bias", "PLA_v2", plate="dark_plate"),
-                         (-0.037, "PLA", "version"))
-        self.assertEqual(store.lookup("fl_bias", "PLA", plate="rough_plate"),
+        pr, store = make({"fl_bias": {"dark_plate": {"PLA|0.4": -0.037}}})
+        self.assertEqual(store.lookup("fl_bias", "PLA_v2|0.4",
+                                      plate="dark_plate"),
+                         (-0.037, "PLA|0.4", "version"))
+        self.assertEqual(store.lookup("fl_bias", "PLA|0.4",
+                                      plate="rough_plate"),
                          (None, None, None))
-        self.assertEqual(store.lookup("fl_bias", "PLA"), (None, None, None))
+        self.assertEqual(store.lookup("fl_bias", "PLA|0.4"),
+                         (None, None, None))
 
     def test_datasets(self):
-        pr, store = make({"lidar_flow": {"A": 0.9}, "fl_zoffset": {"A": 0.01},
-                          "fl_line_ramp": {"A": [-0.9, -1.0]},
-                          "filament_pa": {"A": 0.03},
+        pr, store = make({"lidar_flow": {"A|0.4": 0.9},
+                          "fl_zoffset": {"A|0.4": 0.01},
+                          "fl_line_ramp": {"A|0.4": [-0.9, -1.0]},
+                          "filament_pa": {"A|0.4": 0.03},
                           "filament_alias": {"B": "A"}})
-        self.assertEqual(store.lookup("lidar_flow", "B"), (0.9, "A", "alias"))
-        self.assertEqual(store.lookup("fl_zoffset", "A"), (0.01, "A", "exact"))
-        self.assertEqual(store.lookup("fl_line_ramp", "A_v2"),
-                         ([-0.9, -1.0], "A", "version"))
-        self.assertEqual(store.lookup("filament_pa", "A"), (0.03, "A", "exact"))
+        self.assertEqual(store.lookup("lidar_flow", "B|0.4"),
+                         (0.9, "A|0.4", "alias"))
+        self.assertEqual(store.lookup("fl_zoffset", "A|0.4"),
+                         (0.01, "A|0.4", "exact"))
+        self.assertEqual(store.lookup("fl_line_ramp", "A_v2|0.4"),
+                         ([-0.9, -1.0], "A|0.4", "version"))
+        self.assertEqual(store.lookup("filament_pa", "A|0.4"),
+                         (0.03, "A|0.4", "exact"))
         with self.assertRaises(ValueError):
-            store.lookup("nope", "A")
+            store.lookup("nope", "A|0.4")
 
     def test_reads_variables_on_each_call(self):
         pr, store = make({})
-        self.assertEqual(store.lookup("filament_pa", "A"), (None, None, None))
-        pr.objs["save_variables"].allVariables["filament_pa"] = {"A": 0.05}
-        self.assertEqual(store.lookup("filament_pa", "A"), (0.05, "A", "exact"))
+        self.assertEqual(store.lookup("filament_pa", "A|0.4"),
+                         (None, None, None))
+        pr.objs["save_variables"].allVariables["filament_pa"] = {"A|0.4": 0.05}
+        self.assertEqual(store.lookup("filament_pa", "A|0.4"),
+                         (0.05, "A|0.4", "exact"))
 
     def test_no_save_variables(self):
         pr, store = make({})
@@ -488,7 +537,8 @@ class StatusCmdTests(unittest.TestCase):
         out = "\n".join(pr.gcode.out)
         self.assertIn("M221 S104.0", out)
         self.assertIn(MATTE_KEY, out)
-        self.assertIn("alias", out)
+        # V holds 0.6.0 keys (no nozzle): found as the 0.4 nozzle's
+        self.assertIn("old key, 0.4 nozzle", out)
         self.assertEqual(pr.gcode.scripts, [])
 
     def test_status_empty(self):

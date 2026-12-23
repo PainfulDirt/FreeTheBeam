@@ -184,7 +184,7 @@ class FlAction(unittest.TestCase):
         applied = round(env.L._fl_z_offset(), 5)
         step = max(-0.03, min(0.03, -0.5 * (medA - 0.2)))
         want = round(max(-0.15, min(0.15, applied + step)), 4)
-        self.assertEqual(env.saved["fl_zoffset"]["PLA_Test"], want)
+        self.assertEqual(env.saved["fl_zoffset"]["PLA_Test|0.4"], want)
 
     def test_learning_ignores_excluded(self):
         # BIG_B is printed (and reads like PLATE_A) but was excluded by the
@@ -195,7 +195,7 @@ class FlAction(unittest.TestCase):
         applied = round(env.L._fl_z_offset(), 5)
         step = max(-0.03, min(0.03, -0.5 * (meds["PLATE_A"] - 0.2)))
         want = round(max(-0.15, min(0.15, applied + step)), 4)
-        self.assertEqual(env.saved["fl_zoffset"]["PLA_Test"], want)
+        self.assertEqual(env.saved["fl_zoffset"]["PLA_Test|0.4"], want)
         self.assertTrue([m for m in said if "without BIG_B" in m], said)
 
     def test_no_learning_when_nothing_left(self):

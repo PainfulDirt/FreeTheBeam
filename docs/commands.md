@@ -48,16 +48,21 @@ See [first-layer.md](first-layer.md).
 
 ## Filament card (`filament_store.py`)
 
-Values saved per filament (by the slicer's name: spaces as `_`, quotes
-removed; else the type): flow, learned Z offset, line ramp, LiDAR bias, PA.
-A filament without its own value finds one through an alias, then without a
-trailing ` vN` (`PLA Matte v2` uses `PLA Matte`'s). `lidar.py` works
-without the plugin (exact names only).
+Values saved per filament and nozzle (key `<name>|<nozzle>`, e.g.
+`PLA_Matte|0.4`; the slicer's name with spaces as `_`, quotes removed, else
+the type): flow, learned Z offset, line ramp, LiDAR bias, PA. The nozzle is
+`FILAMENT_APPLY NOZZLE=`, else the saved variable `nozzle_diameter`, else
+0.4. Keys saved by 0.6.0 (no nozzle) count as the 0.4 nozzle's: read when
+the new key has no value, never written. A filament without its own value
+finds one through an alias, then without a trailing ` vN` (`PLA Matte v2`
+uses `PLA Matte`'s), with the same nozzle. `lidar.py` works without the
+plugin (exact keys, and the old keys on 0.4, only).
 
 | Command | What it does | Needs |
 |---|---|---|
-| `FILAMENT_APPLY NAME= [TYPE=] [CLEAR=1]` | START_PRINT's filament step: `M221` (100 / the saved flow; always set, 100 in the calibration print), `SET_GCODE_OFFSET Z` (the learned offset with `First_Layer_Learn` on, else 0), `SET_PRESSURE_ADVANCE` with the saved PA, `last_filament_name`. One console line per value. `CLEAR=1` forgets this print's filament and PA (no G-code). | `[filament_store]`, `[save_variables]` |
-| `FILAMENT_STATUS [NAME=]` | Every filament with its saved values and the aliases, or what START_PRINT would use for one and from where. | |
+| `FILAMENT_APPLY NAME= [TYPE=] [NOZZLE=] [CLEAR=1]` | START_PRINT's filament step: `M221` (100 / the saved flow, kept within 0.8-1.2; always set, 100 in the calibration print), `SET_GCODE_OFFSET Z` (the learned offset, kept within ±0.15 mm, with `First_Layer_Learn` on, else 0), `SET_PRESSURE_ADVANCE` with the saved PA, `last_filament_name` (the full key). One console line per value (a clamped value says "clamped from"); a G-code line that fails is answered with `!!` and the rest still runs. `NOZZLE=`: the nozzle diameter (0.1-2.0; empty or not understood: the saved `nozzle_diameter`, else 0.4). `CLEAR=1` forgets this print's filament, nozzle and PA (no G-code). | `[filament_store]`, `[save_variables]` |
+| `FILAMENT_STATUS [NAME=] [NOZZLE=]` | Every filament and nozzle with its saved values (old keys as "name (0.4, old key)") and the aliases, only one nozzle's with `NOZZLE=`, or what START_PRINT would use for one filament and from where. | |
+| `FILAMENT_STORE_EXPORT` | Writes PA, flow and Z offset per `<name>\|<nozzle>` as JSON (`{"version": 1, "exported", "filaments": {key: {"pa", "flow", "z_offset"}}}`, flow and Z offset clamped as applied) to `export_path` (`[filament_store]`, default `filament_store_export.json` next to `printer.cfg`), e.g. for a script that writes slicer presets. | |
 | `FILAMENT_ALIAS NAME= TO=` / `NAME= REMOVE=1` | Let a filament use another one's saved values (`filament_alias`). | |
 
 ## Calibration prints
@@ -120,7 +125,8 @@ Full list with comments: [`config/generic.cfg`](../config/generic.cfg).
 | `filament_pa` | per filament: `LIDAR_PA_CALIBRATE`, `LIDAR_PA_FLOW_CALIBRATE`, `LIDAR_PA_SAVE` / `LIDAR_PA_ANALYZE APPLY=1`; set by `FILAMENT_APPLY` (0.5 and older: one `lidar_pa`, no longer read) |
 | `lidar_flow` | `LIDAR_PA_FLOW_CALIBRATE FLOW_METHOD=IR\|LIDAR`, `LIDAR_FLOW_SAVE` (experimental), applied by `FILAMENT_APPLY` |
 | `fl_line_ramp` | the first-layer check (fitted line ramp per filament) |
-| `last_filament_name` | `FILAMENT_APPLY` (default filament of the LiDAR calibrations) |
+| `last_filament_name` | `FILAMENT_APPLY` (default filament of the LiDAR calibrations; the full key `<name>\|<nozzle>`) |
+| `nozzle_diameter` | you (`SAVE_VARIABLE VARIABLE=nozzle_diameter VALUE=0.6`): the nozzle when `FILAMENT_APPLY` gets no `NOZZLE=` (else 0.4); read, never written |
 | `filament_alias` | `FILAMENT_ALIAS` |
 | `sw_first_layer_check`, `sw_first_layer_learn`, `sw_first_layer_action`, `sw_lidar_mesh` | the switches (`_LIDAR_SWITCHES`; read directly without output pins) |
 | `lidar_stream_mode` | `LIDAR_STREAM_MODE` |

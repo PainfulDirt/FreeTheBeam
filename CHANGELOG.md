@@ -11,6 +11,24 @@ Brings FreeTheBeam up to the development K1 Max's state of 2026-12-21: the
 fixes of a review of the LiDAR code (service replies, laser, meshes, timing,
 helper service, bridge, camera) and new checks around the print.
 
+### Added
+- `FILAMENT_STORE_EXPORT`: the saved PA, flow and Z offset per filament
+  and nozzle as JSON (`export_path` in `[filament_store]`, default
+  `filament_store_export.json` next to `printer.cfg`), e.g. for a script
+  that writes slicer filament presets.
+
+### Changed
+- **Saved values are kept per filament and nozzle**: the key is
+  `<name>|<nozzle>` (`PLA_Matte|0.4`), the nozzle `FILAMENT_APPLY NOZZLE=`,
+  else the saved variable `nozzle_diameter`, else 0.4. Keys saved by 0.6.0
+  (no nozzle) count as the 0.4 nozzle's: read when the new key has no
+  value, never written. `FILAMENT_STATUS [NOZZLE=]` lists them per nozzle;
+  aliases hold for every nozzle.
+- `FILAMENT_APPLY` keeps saved values within limits when it applies them
+  (flow 0.8-1.2 also for plain numbers, Z offset ±0.15 mm) and says
+  "clamped from"; a G-code line that fails is answered with `!!` (and
+  passed to an optional start report) while the rest still runs.
+
 ### Fixed
 - **Service replies are checked** before they are read: a reply without a
   key, or with a value of the wrong type (an older or broken helper), ends
@@ -46,6 +64,10 @@ helper service, bridge, camera) and new checks around the print.
   restart it could analyse another job's files.
 
 ### Upgrading
+- Pass the nozzle to `FILAMENT_APPLY`: `NOZZLE="{params.NOZZLE|default('')}"`,
+  and `NOZZLE=[nozzle_diameter]` to START_PRINT in the slicer (or save
+  `nozzle_diameter`). Values saved by 0.6.0 are used for the 0.4 nozzle
+  only; with another nozzle they are measured or learned again.
 - New module `klipper/lidar_checks.py`, imported by `lidar.py`: link it
   next to `lidar.py` (install-k1max.md, install-other-printer.md). Run
   `helper/install.sh` or `host/install.sh --helper` again: the helper needs

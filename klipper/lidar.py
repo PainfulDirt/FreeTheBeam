@@ -208,6 +208,58 @@ BIN = 0.05
 BIN_MIN = -14.5
 NBINS = 580
 
+# per-filament data keys (as filament_store.py's): "<name>|<nozzle %.1f>"; a key
+# saved before the nozzle was part of it has no "|<nozzle>" and is the 0.4
+# nozzle's: read when the new key has no value, never written
+NOZZLE_SEP = "|"
+NOZZLE_DEFAULT = 0.4
+NOZZLE_MIN, NOZZLE_MAX = 0.1, 2.0
+
+
+def filament_name_key(name, ftype=""):
+    """The name part of a filament key (filament_store.filament_key): spaces
+    as "_", quotes removed, else the type, else "unknown"."""
+    for v in (name, ftype):
+        k = str(v or "").replace(" ", "_").replace('"', "").replace("'", "")
+        if k:
+            return k
+    return "unknown"
+
+
+def split_filament_key(key):
+    """(name, nozzle text "%.1f") of a key; (key, None) for an old key."""
+    key = str(key)
+    base, sep, tail = key.rpartition(NOZZLE_SEP)
+    if sep and base:
+        try:
+            n = float(tail)
+        except ValueError:
+            n = None
+        if n is not None and math.isfinite(n):
+            return base, "%.1f" % n
+    return key, None
+
+
+def legacy_filament_key(key):
+    """The old key (no nozzle) that also counts for key, or None: only a
+    0.4 nozzle key has one."""
+    base, n = split_filament_key(key)
+    if n != "%.1f" % NOZZLE_DEFAULT or split_filament_key(base)[1]:
+        return None
+    return base
+
+
+def filament_table_get(table, key):
+    """table[key], else the 0.4 nozzle's old key's value; None = none."""
+    if not isinstance(table, dict):
+        return None
+    v = table.get(key)
+    if v is None:
+        old = legacy_filament_key(key)
+        if old is not None:
+            v = table.get(old)
+    return v
+
 
 # pacing of the heavy pure-Python analysis (mesh_fine, fl_analyze, group_row):
 # the helper service sets this to a callable where it shares the printer's
@@ -5853,14 +5905,41 @@ class Lidar:
         table = self._saved().get(dataset) or {}
         if dataset == "fl_bias":
             table = table.get(plate) or {} if plate else {}
-        return table.get(key)
+        return filament_table_get(table, key)
 
-    def _fl_key(self, fl):
-        name = fl.get("filament_name") or fl.get("filament") or ""
+    def _saved_nozzle(self):
+        """The saved nozzle_diameter as "%.1f", else the 0.4 nozzle's."""
+        try:
+            n = float(self._saved().get("nozzle_diameter"))
+        except (TypeError, ValueError, OverflowError):
+            n = None
+        if n is None or not math.isfinite(n) or \
+                not NOZZLE_MIN <= n <= NOZZLE_MAX:
+            n = NOZZLE_DEFAULT
+        return "%.1f" % n
+
+    def _fkey(self, name, ftype=""):
+        """A filament's full key "<name>|<nozzle>" (written always): the
+        filament card's, else built here with the saved nozzle. A name that
+        already carries a nozzle (last_filament_name) is kept."""
         fs = self._fstore()
         if fs is not None:
-            return fs.key(name, "")
-        return self._filament_key(name) or "unknown"
+            return fs.key(name, ftype)
+        k = filament_name_key(name, ftype)
+        if split_filament_key(k)[1] is not None:
+            return k
+        return k + NOZZLE_SEP + self._saved_nozzle()
+
+    @staticmethod
+    def _key_new(key):
+        """A stored key as a full key: an old key is the 0.4 nozzle's."""
+        if split_filament_key(key)[1] is not None:
+            return str(key)
+        return "%s%s%.1f" % (key, NOZZLE_SEP, NOZZLE_DEFAULT)
+
+    def _fl_key(self, fl):
+        return self._fkey(fl.get("filament_name") or fl.get("filament")
+                          or "")
 
     # what is read from an ok fl_analyze result (L1): here, and in
     # _fl_feedback (FL_FEEDBACK_SPEC); every object needs a name and cells
@@ -6007,8 +6086,9 @@ class Lidar:
                 or abs(r) > self.FL_RAMP_MAX:
             return
         saved = dict(self._saved().get("fl_line_ramp") or {})
-        saved[key] = (list(saved.get(key) or []) + [round(r, 2)])[
-            -self.FL_RAMP_KEEP:]
+        # an old key's fits (0.4 nozzle) go on under the new key
+        saved[key] = (list(filament_table_get(saved, key) or [])
+                      + [round(r, 2)])[-self.FL_RAMP_KEEP:]
         self.gcode.run_script_from_command(
             'SAVE_VARIABLE VARIABLE=fl_line_ramp VALUE="%s"' % (
                 repr(saved).replace(" ", ""),))
@@ -6017,10 +6097,6 @@ class Lidar:
     # white PLA on black smooth PEI read ~37 um low (contact probe on 9 pads);
     # taken off before the check reports or learns
     FL_BIAS_MAX = 0.15
-
-    @staticmethod
-    def _filament_key(name):
-        return str(name).replace(" ", "_").replace('"', "").replace("'", "")
 
     def _fl_bias_for(self, plate, key):
         if not plate:
@@ -6066,12 +6142,17 @@ class Lidar:
         if not plate:
             raise gcmd.error("FIRST_LAYER_BIAS: no plate set (LIDAR_PLATE"
                              " NAME=... first, or PLATE=)")
-        key = self._filament_key(gcmd.get("FILAMENT", sv.get(
+        name = filament_name_key(gcmd.get("FILAMENT", sv.get(
             "last_filament_name") or ""))
-        if not key:
+        if name == "unknown":
             raise gcmd.error("FIRST_LAYER_BIAS: no filament (FILAMENT=)")
+        key = self._fkey(name)
         if clear:
-            table.get(plate, {}).pop(key, None)
+            # on the 0.4 nozzle the old key (no nozzle) goes too, else it
+            # would be read again
+            for k in (key, legacy_filament_key(key)):
+                if k is not None:
+                    table.get(plate, {}).pop(k, None)
             if not table.get(plate):
                 table.pop(plate, None)
             msg = "removed for %s / %s" % (plate, key)
@@ -6495,8 +6576,10 @@ class Lidar:
                              " 0.92,0.96,1.00 (not percent)")
         toolhead = self.printer.lookup_object("toolhead")
         ext = toolhead.get_extruder()
-        name = gcmd.get("FILAMENT_NAME", "").strip() or str(
-            self._saved().get("last_filament_name", "") or "")
+        # last_filament_name is a full key: its name part (the test print's
+        # START_PRINT gets a name; the key gets this nozzle again)
+        name = gcmd.get("FILAMENT_NAME", "").strip() or split_filament_key(
+            self._saved().get("last_filament_name", "") or "")[0]
         params = {
             "tests": tests, "flow_method": method, "pa_method": pa_method,
             "flows": flows,
@@ -6759,14 +6842,15 @@ class Lidar:
         else:
             raise gcmd.error("LIDAR_PA_FLOW_STEP: STEP=BARE|PHOTOS|ANALYZE")
 
-    @staticmethod
-    def _pf_key(t):
-        name = t.get("filament_name") or t.get("filament_type") or "unknown"
-        return name.replace(" ", "_").replace('"', "").replace("'", "")
+    def _pf_key(self, t):
+        return self._fkey(t.get("filament_name"), t.get("filament_type"))
 
     def _pf_save_flow(self, key, fl, src):
         sv = self._saved()
-        z = float((sv.get("fl_zoffset") or {}).get(key, 0.0))
+        try:
+            z = float(self._fs_lookup("fl_zoffset", key) or 0.0)
+        except (TypeError, ValueError):
+            z = 0.0
         saved = dict(sv.get("lidar_flow") or {})
         saved[key] = {"f": fl["f"], "dfdh": 0.0, "z": round(z, 4),
                       "t": time.strftime("%Y-%m-%d"), "src": src}
@@ -6872,7 +6956,7 @@ class Lidar:
         b = self._bench_read()
         if not b or what not in (b.get("results") or {}):
             return
-        if key is not None and b.get("key") != key:
+        if key is not None and self._key_new(b.get("key")) != key:
             return
         b["superseded"] = sorted(set(b.get("superseded", [])) | set([what]))
         try:
@@ -6931,14 +7015,15 @@ class Lidar:
                 raise gcmd.error(
                     "%s: the %s of benchmark %s is already saved (FORCE=1"
                     " saves again)" % (cmd, what, job))
-            cur = self._pf_key({"filament_name": str(
-                self._saved().get("last_filament_name", "") or "")})
-            if b.get("filament_name") and cur != "unknown" and \
-                    cur != self._pf_key(b):
+            last = str(self._saved().get("last_filament_name", "") or "")
+            cur = self._pf_key({"filament_name": last})
+            # the benchmark's key holds its nozzle (an old one: 0.4)
+            bkey = self._key_new(b.get("key") or self._pf_key(b))
+            if b.get("filament_name") and last and cur != bkey:
                 raise gcmd.error(
                     "%s: benchmark %s was for %s, the filament now is %s;"
                     " not saved (FORCE=1 saves it anyway)" % (
-                        cmd, job, b.get("key"), cur))
+                        cmd, job, bkey, cur))
         v = res.get(method) or {}
         if not v.get("ok"):
             raise gcmd.error("%s: the %s gave no %s in benchmark %s (%s)" % (
@@ -6952,13 +7037,13 @@ class Lidar:
 
     def cmd_LIDAR_PA_SAVE(self, gcmd):
         b, method, v = self._bench_pick(gcmd, "pa")
-        self._pf_save_pa(b["key"], v,
+        self._pf_save_pa(self._key_new(b["key"]), v,
                          {"ir": "camera", "lidar": "LiDAR"}[method])
         self._bench_saved(b, "pa")
 
     def cmd_LIDAR_FLOW_SAVE(self, gcmd):
         b, method, v = self._bench_pick(gcmd, "flow")
-        self._pf_save_flow(b["key"], v, method)
+        self._pf_save_flow(self._key_new(b["key"]), v, method)
         self._bench_saved(b, "flow")
 
     # ------------------------------------------- Creality's PA test pattern

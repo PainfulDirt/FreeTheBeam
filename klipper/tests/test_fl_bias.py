@@ -63,9 +63,14 @@ class BiasTests(unittest.TestCase):
 
     def test_filament_key_matches_check(self):
         L = make({})
-        self.assertEqual(L._filament_key('PETG "Rapid"'), "PETG_Rapid")
+        self.assertEqual(lidar.filament_name_key('PETG "Rapid"'),
+                         "PETG_Rapid")
+        # the full key carries the nozzle (saved nozzle_diameter, else 0.4)
         self.assertEqual(L._fl_key({"filament_name": "PLA Matte"}),
-                         "PLA_Matte")
+                         "PLA_Matte|0.4")
+        L = make({"nozzle_diameter": 0.6})
+        self.assertEqual(L._fl_key({"filament_name": "PLA Matte"}),
+                         "PLA_Matte|0.6")
 
     def test_command_sets_for_current_plate_and_filament(self):
         saved = {"lidar_plate": "black_pei",
@@ -73,14 +78,14 @@ class BiasTests(unittest.TestCase):
         L = make(saved)
         L.cmd_FIRST_LAYER_BIAS(Gcmd(VALUE=-0.037))
         self.assertEqual(saved["fl_bias"],
-                         {"black_pei": {"PLA_Generic": -0.037}})
+                         {"black_pei": {"PLA_Generic|0.4": -0.037}})
         L.cmd_FIRST_LAYER_BIAS(Gcmd(VALUE=-0.02, PLATE="textured_pei",
                                     FILAMENT="PETG Rapid"))
         self.assertEqual(saved["fl_bias"]["textured_pei"],
-                         {"PETG_Rapid": -0.02})
+                         {"PETG_Rapid|0.4": -0.02})
         L.cmd_FIRST_LAYER_BIAS(Gcmd(CLEAR=1))
         self.assertEqual(saved["fl_bias"], {"textured_pei":
-                                            {"PETG_Rapid": -0.02}})
+                                            {"PETG_Rapid|0.4": -0.02}})
 
     def test_command_report_and_refusals(self):
         saved = {"fl_bias": {"black_pei": {"PLA": -0.037}}}
@@ -118,7 +123,8 @@ class BiasTests(unittest.TestCase):
         out = L._fl_analyze(g)
         self.assertAlmostEqual(out["median"], 0.203)
         self.assertIn("0.203mm measured", g.info[0])
-        self.assertIn("LiDAR bias -0.037mm for PLA_Matte on black_pei"
+        # a 0.6.0 key (no nozzle) is read for the 0.4 nozzle
+        self.assertIn("LiDAR bias -0.037mm for PLA_Matte|0.4 on black_pei"
                       " taken off (read 0.166mm", g.info[1])
         self.assertTrue(g.info[2].startswith("  a: 0.203mm"))
         saved["fl_bias"] = {}
