@@ -595,6 +595,8 @@ class Service:
             return self.trend_log(req.get("kind"), req.get("rec"))
         if cmd == "plate_check":
             return self.plate_check(req)
+        if cmd == "purge_analyze":
+            return self.purge_analyze(req)
         if cmd == "benchmark_save":
             # MESH_BENCHMARK: the run as JSON + an HTML page, kept per run
             d = os.path.join(self.data_dir, "benchmarks")
@@ -663,6 +665,76 @@ class Service:
         return {"ok": True, "job": req.get("job"), "rows": rows,
                 "debris": [[round(x, 2), round(y, 2), round(r, 3)]
                            for x, y, r in debris[:self.PLATE_MAX_DEBRIS]]}
+
+    # purge_analyze: the purge patch's own scans, before and after
+    PURGE_SCANS = re.compile(r"purge_[ab]\d+\Z")
+
+    def purge_analyze(self, req):
+        """The purge patch's thickness: lidar.fl_analyze on its two strip
+        scans (plan "before" / "after": names, both ended, the same strip
+        and rows), with the patch rectangle (req["patch"]: [x, y, w, d],
+        bed mm) as the only object and no bias (the printer takes it off).
+        -> {"ok": True, "job", "median_raw": mm or None (no result),
+        "coverage": the patch's printed share or None, "reason"}"""
+        patch = req.get("patch")
+        plan = req.get("plan")
+        if not isinstance(plan, dict):
+            return {"ok": False, "error": "purge_analyze: plan must be an"
+                    " object"}
+        if not (isinstance(patch, list) and len(patch) == 4
+                and all(_finite(v) for v in patch)
+                and patch[2] > 0 and patch[3] > 0):
+            return {"ok": False, "error": "purge_analyze: patch must be"
+                    " [x, y, w, d] (w, d above 0)"}
+        for k in ("z_before", "z_after", "height"):
+            if not _finite(plan.get(k)):
+                return {"ok": False, "error": "purge_analyze: bad %s %r"
+                        % (k, plan.get(k))}
+        if not 0 < plan["height"] <= 1.0:
+            return {"ok": False, "error": "purge_analyze: bad height %r"
+                    % (plan["height"],)}
+        ramp = plan.get("line_ramp")
+        if ramp is not None and not _finite(ramp):
+            return {"ok": False, "error": "purge_analyze: bad line_ramp"}
+        scans = []
+        for k in ("before", "after"):
+            name = plan.get(k)
+            if not isinstance(name, str) or not self.PURGE_SCANS.match(name):
+                return {"ok": False, "error": "purge_analyze: bad %s scan"
+                        " %r" % (k, name)}
+            s = self.scans.get(name)
+            if s is None or s.get("raw") is not None or s.get("path"):
+                return {"ok": False, "error": "purge_analyze: scan %s not"
+                        " here (or not ended)" % (name,)}
+            scans.append(s)
+        b, a = scans
+        if b["x"] != a["x"] or list(b["ys"]) != list(a["ys"]) \
+                or len(b["ys"]) < 3 or len(b["rows"]) != len(b["ys"]) \
+                or len(a["rows"]) != len(a["ys"]):
+            return {"ok": False, "error": "purge_analyze: the scans don't"
+                    " cover the same rows"}
+        x, y, w, d = [float(v) for v in patch]
+        ys = [round(v, 3) for v in b["ys"]]
+        step = abs(ys[1] - ys[0]) or 1.0
+        fplan = {"strips": [b["x"]], "ys": ys,
+                 "x_dir": float(b.get("x_dir", -1.0)),
+                 "z_before": float(plan["z_before"]),
+                 "z_after": float(plan["z_after"]),
+                 "height": float(plan["height"]), "bias": 0.0,
+                 "line_ramp": float(ramp or 0.0), "step": step,
+                 "objects": [{"name": "purge_patch", "polygon": [
+                     (x, y), (x + w, y), (x + w, y + d), (x, y + d)]}]}
+        before = {b["x"]: [lidar.group_row(r) for r in b["rows"]]}
+        after = {b["x"]: [lidar.group_row(r) for r in a["rows"]]}
+        res, tmap = lidar.fl_analyze(fplan, before, after)
+        del before, after, tmap
+        objs = res.get("objects") or []
+        cov = objs[0].get("coverage") if objs else None
+        med = res.get("median") if res.get("ok") else None
+        return {"ok": True, "job": req.get("job"),
+                "median_raw": med if _finite(med) else None,
+                "coverage": cov if _finite(cov) else None,
+                "cells": res.get("cells"), "reason": res.get("reason")}
 
     # trend_log: one JSON line per record in trend/<kind>.jsonl (LiDAR
     # pre-flight and print checks; the trend page reads them)
@@ -1063,6 +1135,12 @@ def _heat_svg(vals, x0, y0, step, lim, title, dots=()):
                        h - ((y - y0) / step * cw + cw / 2), col(v), v * 1000))
     out.append('</svg><figcaption>%s</figcaption></figure>' % (title,))
     return "".join(out)
+
+
+def _finite(v):
+    """A JSON number (not a bool), finite."""
+    return isinstance(v, (int, float)) and not isinstance(v, bool) \
+        and math.isfinite(v)
 
 
 def plate_groups(row):

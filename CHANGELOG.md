@@ -35,6 +35,13 @@ helper service, bridge, camera) and new checks around the print.
   switch (off) and hook `_LIDAR_SOAK`; when the LiDAR can't soak,
   `soak_fallback_gcode` in `[lidar]` runs (e.g. your own probe soak), else
   only `printer.lidar.soak_failed` is set.
+- **`LIDAR_PURGE_CHECK`**: the start purge as a 20x12 mm patch beside the
+  print, scanned before and after; reports its thickness against the
+  first-layer height, i.e. how far the Z offset is off (`APPLY=1` corrects
+  it by up to ±0.05 mm for this print). New `Purge_Check` switch (off), hook
+  `_LIDAR_PURGE` with your line purge as `variable_line_purge` (it runs when
+  the switch is off or the patch can't be printed), and the patch macro
+  `_LIDAR_PURGE_PATCH`. Service command `purge_analyze`.
 - **`LIDAR_PLATE_CHECK`**: looks for something lying on the plate in this
   print's LiDAR scans (mesh, bare-plate scan: no extra scan), a bump over
   0.10 mm across two 1 mm groups or two rows. With the new `Plate_Check`

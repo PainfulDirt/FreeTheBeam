@@ -2472,7 +2472,8 @@ class Lidar:
                     "LIDAR_SETUP_CHECK", "LIDAR_STREAM_MODE",
                     "LIDAR_PA_FLOW_CALIBRATE", "LIDAR_PA_FLOW_STEP",
                     "LIDAR_FLOW_SAVE", "LIDAR_PA_SAVE", "LIDAR_PLATE",
-                    "FIRST_LAYER_BIAS", "LIDAR_PREFLIGHT", "LIDAR_SOAK"):
+                    "FIRST_LAYER_BIAS", "LIDAR_PREFLIGHT", "LIDAR_SOAK",
+                    "LIDAR_PURGE_CHECK"):
             fn = self._keyed(cmd, getattr(self, "cmd_" + cmd))
             if cmd in self.TEMP_LOGGED:
                 fn = self._temp_logged(cmd, fn)
@@ -3720,6 +3721,209 @@ class Lidar:
         gcmd.respond_info(msg)
         self._report("soak", msg, method="lidar", checks=n, settled=settled)
         return None
+
+    # ------------------------------------------------- purge patch check
+    # the macro that prints the patch (lidar.example.cfg): X= Y= (front-left
+    # corner) W= D= (mm) HEIGHT= (layer), its prime line PURGE_PRIME_GAP mm
+    # in front of it
+    PURGE_PATCH_MACRO = "_LIDAR_PURGE_PATCH"
+    PURGE_W, PURGE_D = 20.0, 12.0      # mm, the patch
+    PURGE_MARGIN = 8.0                 # mm from the print area
+    PURGE_SCAN_PAD = 8.0               # mm of bare plate before/after it
+    PURGE_STEP = 1.0                   # mm between scan rows
+    PURGE_REACH_MARGIN = 1.0           # mm inside the travel limits
+    PURGE_PRIME_GAP = 3.0              # mm: the patch's prime line in front
+    PURGE_SPEC = (("median_raw", (int, float, type(None))),
+                  ("coverage", (int, float, type(None))))
+
+    desc_LIDAR_PURGE_CHECK = (
+        "Print a 20x12 mm purge patch beside the print (PRINT_MIN=x,y"
+        " PRINT_MAX=x,y) and measure its thickness with the LiDAR: says how"
+        " far the Z offset is off (HEIGHT= sliced, else the job's first"
+        " layer); APPLY=1 also corrects it (+-0.05 mm, this print only);"
+        " FALLBACK=\"...\" (your line purge) runs when the patch can't;"
+        " never fails")
+
+    def cmd_LIDAR_PURGE_CHECK(self, gcmd):
+        # never raises: before the patch is printed a problem becomes the
+        # FALLBACK= G-code (the line purge); after it, only the check is lost
+        state = {"patched": False}
+        try:
+            reason = self._purge_check(gcmd, state)
+        except Exception as e:
+            logging.exception("LIDAR_PURGE_CHECK")
+            reason = "error: %s" % (e,)
+        if reason is None:
+            return
+        if state["patched"]:
+            msg = ("Purge patch printed; purge check failed (%s), Z offset"
+                   " unchanged" % (reason,))
+            try:
+                gcmd.respond_info(msg)
+            except Exception:
+                logging.exception("LIDAR_PURGE_CHECK: console")
+            self._trend_log("purge", {
+                "date": time.strftime("%Y-%m-%d %H:%M:%S"),
+                "method": "patch", "error": str(reason)[:200]})
+            self._report("purge", msg, result="failed")
+            return
+        if self.printer.is_shutdown():
+            logging.info("LIDAR_PURGE_CHECK: %s (printer shut down)", reason)
+            return
+        cmd = (gcmd.get("FALLBACK", "") or "").strip()
+        try:
+            if not cmd:
+                gcmd.respond_info("Purge check: %s - no purge (no FALLBACK=)"
+                                  % (reason,))
+                self._report("purge", "no purge: %s" % (reason,),
+                             result="none")
+                return
+            gcmd.respond_info("Purge check: %s - %s runs instead"
+                              % (reason, cmd))
+            self._report("purge", "line purge: %s" % (reason,),
+                         result="line")
+            self.gcode.run_script_from_command(cmd)
+        except Exception as e:
+            logging.exception("LIDAR_PURGE_CHECK: line purge")
+            try:
+                gcmd.respond_info("Purge check: the line purge failed too"
+                                  " (%s)" % (e,))
+            except Exception:
+                logging.exception("LIDAR_PURGE_CHECK: console")
+
+    def _purge_reach(self, z):
+        """(xmin, xmax, ymin, ymax) of bed positions both the nozzle and the
+        laser (at nozzle height z) reach, PURGE_REACH_MARGIN inside; the
+        laser also PURGE_SCAN_PAD beyond the patch in Y, the nozzle also
+        the patch macro's prime line PURGE_PRIME_GAP in front of it."""
+        st = self.printer.lookup_object("toolhead").get_status(
+            self.reactor.monotonic())
+        lo, hi = st["axis_minimum"], st["axis_maximum"]
+        xo, yo = self._xo(z), self._yo(z)
+        m, pad = self.PURGE_REACH_MARGIN, self.PURGE_SCAN_PAD
+        return (max(lo[0], lo[0] + xo) + m, min(hi[0], hi[0] + xo) - m,
+                max(lo[1] + self.PURGE_PRIME_GAP, lo[1] + yo + pad) + m,
+                min(hi[1], hi[1] + yo - pad) - m)
+
+    def _purge_check(self, gcmd, state):
+        """The check; None when done (whatever it found), else why it could
+        not go on. state["patched"] turns True once the patch macro ran."""
+        err = self.printer.command_error
+        apply = self._job_param(gcmd, "APPLY", int) == 1
+        height = self._job_param(gcmd, "HEIGHT", float)
+        if height is None:
+            height = self._job().get("height")
+        if not self.service:
+            return "no LiDAR service"
+        if self.printer.lookup_object(
+                "gcode_macro " + self.PURGE_PATCH_MACRO, None) is None:
+            return "no %s macro" % (self.PURGE_PATCH_MACRO,)
+        if self._preflight_blocked():
+            return "the LiDAR pre-flight failed (%s)" % (
+                (self.preflight or {}).get("reason") or "?",)
+        if not lidar_checks._num(height) or not 0.04 < height <= 1.0:
+            return "no first layer height (HEIGHT=)"
+        area = print_area(self._job_param(gcmd, "PRINT_MIN") or "",
+                          self._job_param(gcmd, "PRINT_MAX") or "")
+        if area is None:
+            return "no print area (PRINT_MIN= PRINT_MAX=)"
+        z = self.scan_z + height
+        w, d = self.PURGE_W, self.PURGE_D
+        xy = lidar_checks.purge_patch_xy(area[:2], area[2:],
+                                         self._purge_reach(z), w, d,
+                                         self.PURGE_MARGIN)
+        if xy is None:
+            return "no room for the patch beside the print"
+        px, py = xy
+        sx = px + w / 2.0                          # the strip (laser X)
+        sy0, sy1 = py - self.PURGE_SCAN_PAD, py + d + self.PURGE_SCAN_PAD
+        xo, yo = self._xo(z), self._yo(z)
+        pos = self.printer.lookup_object("toolhead").get_position()
+        try:
+            # the patch itself and its prime line in front (nozzle), then
+            # the scan strip and the moves to it (laser coordinates at z)
+            g = self.PURGE_PRIME_GAP
+            self._check_reach(gcmd, [(px, py - g, px + w, py - g),
+                                     (px + w, py - g, px + w, py),
+                                     (px, py, px + w, py),
+                                     (px + w, py, px + w, py + d),
+                                     (px + w, py + d, px, py + d),
+                                     (px, py + d, px, py)])
+            self._check_reach(gcmd, [
+                (pos[0] + xo, pos[1] + yo, sx, sy0), (sx, sy0, sx, sy1),
+                (px + w / 2.0 + xo, py + d / 2.0 + yo, sx, sy0)], z)
+        except err as e:
+            return "patch refused (%s)" % (e,)
+        gcmd.respond_info(
+            "Purge check: patch %.0fx%.0f mm at X%.1f Y%.1f, %.3f mm" % (
+                w, d, px, py, height))
+        z_before = self._purge_scan("purge_b00", sx, sy0, sy1, z)
+        state["patched"] = True
+        self.gcode.run_script_from_command(
+            "%s X=%.3f Y=%.3f W=%.0f D=%.0f HEIGHT=%.3f" % (
+                self.PURGE_PATCH_MACRO, px, py, w, d, height))
+        z_after = self._purge_scan("purge_a00", sx, sy0, sy1, z)
+        job = self._job()
+        key = self._fl_key({"filament_name": job.get("filament_name"),
+                            "filament": job.get("filament_type")})
+        plan = {"before": "purge_b00", "after": "purge_a00",
+                "z_before": z_before, "z_after": z_after, "height": height}
+        ramp = self._fl_ramp_for(key)
+        if ramp is not None:
+            plan["line_ramp"] = ramp
+        rep = self._svc_checked(
+            {"cmd": "purge_analyze", "job": self._safe_job(self._job_key()),
+             "patch": [px, py, w, d], "plan": plan}, self.PURGE_SPEC, 60.0)
+        plate = self._job_plate()
+        # the bias table is kept under the LIDAR_PLATE name (FIRST_LAYER_BIAS,
+        # as _fl_analyze reads it), not the slicer's plate type
+        bias = self._fl_bias_for(self._saved().get("lidar_plate"), key) or 0.0
+        cov = rep["coverage"]
+        adj, t = lidar_checks.purge_offset(rep["median_raw"], height, bias)
+        rec = {"date": time.strftime("%Y-%m-%d %H:%M:%S"), "method": "patch",
+               "plate": plate, "filament": key, "height": height,
+               "patch": [round(px, 2), round(py, 2), w, d],
+               "measured": rep["median_raw"], "bias": bias,
+               "thickness": t, "coverage": cov, "adjust": adj,
+               "applied": False}
+        if t is None:
+            msg = "Purge check: no measurement (%s), Z offset unchanged" % (
+                rep.get("reason") or "no printed cells",)
+        elif adj is None:
+            msg = ("Purge check: patch %.3fmm for %.3fmm sliced - too far"
+                   " off to be the Z offset, unchanged" % (t, height))
+            self._notify(msg, "warn")
+        else:
+            msg = "Purge check: patch %.3fmm for %.3fmm sliced%s, " % (
+                t, height, "" if cov is None
+                else " (%.0f %% covered)" % (cov * 100.0,))
+            if apply:
+                if abs(adj) >= 0.0005:
+                    self.gcode.run_script_from_command(
+                        "SET_GCODE_OFFSET Z_ADJUST=%.3f" % (adj,))
+                rec["applied"] = True
+                msg += "Z adjusted by %+.3f (this print)" % (adj,)
+            else:
+                msg += "would adjust Z by %+.3f (APPLY=1)" % (adj,)
+        gcmd.respond_info(msg)
+        self._trend_log("purge", rec)
+        self._report("purge", msg, adjust=adj, applied=rec["applied"])
+        return None
+
+    def _purge_scan(self, name, x, y0, y1, z):
+        """One strip of the purge check, bed mesh off (the toolhead frame,
+        as the first-layer check); its toolhead Z (commanded + G-code
+        offset). The scan switches the laser off on every path."""
+        bm = self.printer.lookup_object("bed_mesh", None)
+        mesh = bm.get_mesh() if bm is not None else None
+        if bm is not None:
+            bm.set_mesh(None)
+        try:
+            self._scan_dwell(name, x, y0, y1, self.PURGE_STEP, z)
+        finally:
+            if bm is not None:
+                bm.set_mesh(mesh)
+        return round(z + self._fl_z_offset(), 5)
 
     desc_LIDAR_STATUS = ("Check that the LiDAR answers (firmware, module"
                          " temperature); SELFTEST=1 laser/light brightness"

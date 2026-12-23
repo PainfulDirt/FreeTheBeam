@@ -161,6 +161,49 @@ class SwitchesWithoutPins(unittest.TestCase):
                      pins={"LiDAR_Soak": 1.0})
         self.assertEqual(out, ["LIDAR_SOAK INTERVAL=30"])
 
+    def test_purge_hook(self):
+        area = {"PRINT_MIN": "100,100", "PRINT_MAX": "200,200"}
+        # off: your purge, or nothing
+        self.assertEqual(render("gcode_macro _LIDAR_PURGE", {},
+                                params=area, line_purge="LINE_PURGE"),
+                         ["LINE_PURGE"])
+        self.assertEqual(render("gcode_macro _LIDAR_PURGE", {},
+                                params=area, line_purge=""), [])
+        # on: the patch, your purge as its fallback
+        out = render("gcode_macro _LIDAR_PURGE", {"sw_purge_check": 1},
+                     params=area, line_purge="LINE_PURGE")
+        self.assertEqual(out, ['LIDAR_PURGE_CHECK PRINT_MIN=100,100'
+                               ' PRINT_MAX=200,200 FALLBACK="LINE_PURGE"'])
+        out = render("gcode_macro _LIDAR_PURGE", {}, params=area,
+                     line_purge="", pins={"Purge_Check": 1.0})
+        self.assertEqual(out, ['LIDAR_PURGE_CHECK PRINT_MIN=100,100'
+                               ' PRINT_MAX=200,200 FALLBACK=""'])
+        # on without the print area: your purge
+        self.assertEqual(render("gcode_macro _LIDAR_PURGE",
+                                {"sw_purge_check": 1},
+                                line_purge="LINE_PURGE"), ["LINE_PURGE"])
+
+    def test_purge_patch_macro(self):
+        st = {"configfile": {"settings": {"extruder": {
+            "filament_diameter": 1.75}}},
+            "toolhead": {"max_velocity": 300.0}}
+        out = render("gcode_macro _LIDAR_PURGE_PATCH", {}, status=st,
+                     spacing=0.45, speed=20,
+                     params={"X": "100", "Y": "80", "W": "20", "D": "12",
+                             "HEIGHT": "0.2"})
+        self.assertEqual(out[:4], ["SAVE_GCODE_STATE NAME=_lidar_purge_patch",
+                                   "G90", "M83", "G0 X100.0 Y77.0 F9000.0"])
+        self.assertEqual(out[4], "G0 Z0.2 F1200")
+        self.assertTrue(out[5].startswith("G1 X120.0 E"), out[5])
+        rows = [ln for ln in out if ln.startswith("G1 Y")]
+        self.assertEqual(len(rows), int(12 / 0.45) + 1)
+        self.assertEqual(out[-1], "RESTORE_GCODE_STATE"
+                         " NAME=_lidar_purge_patch")
+        # the patch's rows stay inside it
+        ys = [float(ln.split("Y")[1].split()[0]) for ln in rows]
+        self.assertGreaterEqual(min(ys), 80.0)
+        self.assertLessEqual(max(ys), 92.0)
+
     def test_action_switch_is_restored(self):
         c = configparser.RawConfigParser(strict=False)
         c.read(CFG)

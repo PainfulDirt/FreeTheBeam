@@ -127,6 +127,17 @@ before it reports or learns and says so in the console ("LiDAR bias ...
 taken off"). `FIRST_LAYER_BIAS` alone lists the values, `CLEAR=1` removes
 one.
 
+## Purge patch check
+
+`LIDAR_PURGE_CHECK` (switch `Purge_Check`, hook `_LIDAR_PURGE`, off by
+default) measures the first layer before the print starts: the purge is a
+20x12 mm patch beside the print, scanned before and after it is printed, the
+same way as the first-layer check. It reports how far the Z offset is off.
+From START_PRINT it only reports: `FILAMENT_APPLY` has already set the Z
+offset, and a second correction would stack on it. Without room for the
+patch your own purge runs (`variable_line_purge`). See
+[commands.md](commands.md).
+
 ## Setup
 
 1. Helper service running and `service:` set in `[lidar]`.
