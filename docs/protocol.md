@@ -128,7 +128,8 @@ of a reference print stored in the binary: first the row closest to the
 reference row, then in it the zig-zag closest to the reference zig-zag. The
 PA of that zig-zag is the answer. Tied to fixed scan rows and line
 positions; nothing in it is worth copying (`LIDAR_PA_CALIBRATE` measures
-the bulge and the gap at each deceleration instead).
+each line's bulge after slowing down and thinning after speeding up
+instead).
 
 `create_ir_image` (`type` + `resolution`, both ints) + `get_an_ir_image`
 (`file_path`, `file_size`): pictures from the LiDAR's camera through the
