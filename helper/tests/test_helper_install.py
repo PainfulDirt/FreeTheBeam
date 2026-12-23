@@ -54,6 +54,18 @@ class TestInstall(unittest.TestCase):
         self.assertIn('sed "s/PRINTER_IP/$1/g"', sh)
 
 
+    def test_install_checks_every_module(self):
+        # the check loop after the copy names lidar_trend.py too (the trend
+        # page renderer the service imports)
+        sh = _read("helper/install.sh")
+        i = sh.index("for m in ")
+        loop = sh[i:sh.index("; do", i)].replace("\\\n", " ").split()
+        for m in ("lidar.py", "lidar_checks.py", "lidar_service.py",
+                  "lidar_camera.py", "lidar_pa_flow.py", "lidar_bands.py",
+                  "lidar_trend.py"):
+            self.assertIn(m, loop, m)
+
+
 class TestOtherStarts(unittest.TestCase):
     """Every way the service is started passes --allow (it refuses to
     start without it)."""

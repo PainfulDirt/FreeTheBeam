@@ -262,7 +262,9 @@ class Service:
     def handle(self, req):
         try:
             for k in NAME_KEYS:
-                if k in req:
+                # (trend_page's "mesh" is the mesh itself, not a name)
+                if k in req and not (k == "mesh" and
+                                     req.get("cmd") == "trend_page"):
                     req[k] = safe_name(req[k], k)
             return self._handle(req)
         except BadName as e:
@@ -600,6 +602,8 @@ class Service:
             return self.purge_analyze(req)
         if cmd == "layer_analyze":
             return self.layer_analyze(req)
+        if cmd == "trend_page":
+            return self.trend_page(req)
         if cmd == "benchmark_save":
             # MESH_BENCHMARK: the run as JSON + an HTML page, kept per run
             d = os.path.join(self.data_dir, "benchmarks")
@@ -815,6 +819,60 @@ class Service:
                 f.write(data[cut + 1:] if cut >= 0 else b"")
             os.replace(tmp, path)
         return {"ok": True}
+
+    # trend_page: the page, made by a helper computer's service only
+    TREND_PAGE = "trend.html"
+    TREND_PAGE_MODE = 0o640       # group k1lidar (the service's) reads it
+    TREND_MESH_MAX = 100          # points per mesh axis
+    TREND_READ_MAX = 2000         # newest records per kind read
+
+    def trend_page(self, req):
+        """req["vars"] (the saved lidar_* / fl_* variables; optional)
+        appended as a snapshot to trend/vars.jsonl (lidar_trend.snapshot_vars:
+        the drawn ones and small others, within TREND_MAX_REC), req["mesh"]
+        ({"xs", "ys", "matrix"}; optional, else the last one sent) kept in
+        trend/mesh.json, and the page (lidar_trend.render) written to
+        <data>/trend.html (mode 0640) through a temp file and os.replace.
+        Refused in the k1 profile."""
+        if self.profile == "printer":
+            return {"ok": False, "error": "the trend page needs a helper"
+                    " computer"}
+        variables, mesh = req.get("vars"), req.get("mesh")
+        if variables is not None and not isinstance(variables, dict):
+            return {"ok": False, "error": "trend_page: vars must be an"
+                    " object"}
+        if mesh is not None:
+            mesh = trend_mesh(mesh, self.TREND_MESH_MAX)
+            if mesh is None:
+                return {"ok": False, "error": "trend_page: bad mesh (xs, ys:"
+                        " numbers, matrix: len(ys) rows of len(xs))"}
+        import lidar_trend       # helper/lidar_trend.py (not on a printer)
+        d = os.path.join(self.data_dir, "trend")
+        os.makedirs(d, exist_ok=True)
+        if variables is not None:
+            snap = lidar_trend.snapshot_vars(variables,
+                                             self.TREND_MAX_REC - 256)
+            r = self.trend_log("vars", {
+                "time": time.strftime("%Y-%m-%d %H:%M:%S"), "vars": snap})
+            if not r.get("ok"):
+                return r
+        mesh_path = os.path.join(d, "mesh.json")
+        if mesh is not None:
+            write_atomic(mesh_path, json.dumps(mesh).encode())
+        else:
+            try:
+                with open(mesh_path) as f:
+                    mesh = trend_mesh(json.load(f), self.TREND_MESH_MAX)
+            except (OSError, ValueError):
+                mesh = None
+        logs = dict((k, read_jsonl(os.path.join(d, k + ".jsonl"),
+                                   self.TREND_READ_MAX))
+                    for k in self.TREND_KINDS)
+        snapshots = logs.pop("vars")
+        page = lidar_trend.render(snapshots, logs, mesh, heat_svg=_heat_svg)
+        path = os.path.join(self.data_dir, self.TREND_PAGE)
+        write_atomic(path, page.encode(), self.TREND_PAGE_MODE)
+        return {"ok": True, "path": path, "snapshots": len(snapshots)}
 
     EXPOSURES = (1000, 2000, 4000, 8000)
     FULL_LINE = 1520          # level 0 points of a fully seen line
@@ -1179,6 +1237,61 @@ def _heat_svg(vals, x0, y0, step, lim, title, dots=()):
                        h - ((y - y0) / step * cw + cw / 2), col(v), v * 1000))
     out.append('</svg><figcaption>%s</figcaption></figure>' % (title,))
     return "".join(out)
+
+
+def write_atomic(path, data, mode=0o644):
+    """data (bytes) to path through path.tmp and os.replace, the file
+    with this mode (whatever the umask)."""
+    tmp = path + ".tmp"
+    try:
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, mode)
+        with os.fdopen(fd, "wb") as f:
+            os.fchmod(f.fileno(), mode)
+            f.write(data)
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+
+
+def read_jsonl(path, limit):
+    """The JSON object lines of path (the newest `limit`), unreadable
+    lines skipped; [] without the file."""
+    out = []
+    try:
+        with open(path) as f:
+            for line in f:
+                try:
+                    rec = json.loads(line)
+                except ValueError:
+                    continue
+                if isinstance(rec, dict):
+                    out.append(rec)
+    except OSError:
+        return []
+    return out[-limit:]
+
+
+def trend_mesh(m, max_points=100):
+    """A mesh for the trend page, checked: {"xs", "ys", "matrix"} with
+    xs, ys of 1..max_points finite numbers and matrix len(ys) rows of
+    len(xs) numbers or None; None when it is not one."""
+    if not isinstance(m, dict):
+        return None
+    xs, ys, mat = m.get("xs"), m.get("ys"), m.get("matrix")
+    if not all(isinstance(a, list) and 1 <= len(a) <= max_points
+               and all(_finite(v) for v in a) for a in (xs, ys)):
+        return None
+    if not isinstance(mat, list) or len(mat) != len(ys) or not all(
+            isinstance(r, list) and len(r) == len(xs) and all(
+                v is None or _finite(v) for v in r) for r in mat):
+        return None
+    return {"xs": [float(v) for v in xs], "ys": [float(v) for v in ys],
+            "matrix": [[None if v is None else float(v) for v in r]
+                       for r in mat]}
 
 
 def _finite(v):

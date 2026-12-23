@@ -63,6 +63,13 @@ helper service, bridge, camera) and new checks around the print.
 - Helper: `trend_log` keeps one JSON line per pre-flight and print check in
   `trend/<kind>.jsonl` in the data folder (a record at most 16 kB, a file
   at most 1 MB: the oldest half goes).
+- **`LIDAR_TREND`**: the trend page, `trend.html` in the helper's data
+  folder: the saved `lidar_*` / `fl_*` values over time (offsets, zero
+  distance, first-layer bias), the pre-flight module temperature and line
+  coverage, the latest soak / plate / purge / layer records and the active
+  mesh. `LIDAR_PREFLIGHT` updates it too. Made by a helper computer only
+  (`helper/lidar_trend.py`, standard library), not by a service on the
+  printer.
 - `FILAMENT_STORE_EXPORT`: the saved PA, flow and Z offset per filament
   and nozzle as JSON (`export_path` in `[filament_store]`, default
   `filament_store_export.json` next to `printer.cfg`), e.g. for a script

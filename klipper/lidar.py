@@ -2473,7 +2473,7 @@ class Lidar:
                     "LIDAR_PA_FLOW_CALIBRATE", "LIDAR_PA_FLOW_STEP",
                     "LIDAR_FLOW_SAVE", "LIDAR_PA_SAVE", "LIDAR_PLATE",
                     "FIRST_LAYER_BIAS", "LIDAR_PREFLIGHT", "LIDAR_SOAK",
-                    "LIDAR_PURGE_CHECK", "LIDAR_LAYER_CHECK"):
+                    "LIDAR_PURGE_CHECK", "LIDAR_LAYER_CHECK", "LIDAR_TREND"):
             fn = self._keyed(cmd, getattr(self, "cmd_" + cmd))
             if cmd in self.TEMP_LOGGED:
                 fn = self._temp_logged(cmd, fn)
@@ -3183,9 +3183,74 @@ class Lidar:
             # the trend page is made by a helper computer's service only
             # (numpy; not with service_local)
             try:
-                self._svc({"cmd": "trend_page"}, self.TREND_PAGE_TIMEOUT)
+                self._svc(self._trend_payload()[0], self.TREND_PAGE_TIMEOUT)
             except Exception as e:
                 logging.info("LiDAR: trend_page: %s", e)
+
+    # the trend page: by a helper computer's service only, <data>/trend.html
+    # (/var/lib/k1-lidar/trend.html with helper/install.sh)
+    TREND_PREFIXES = ("lidar_", "fl_")
+    TREND_MAX_PAYLOAD = 256 * 1024     # bytes of the trend_page request
+
+    def _trend_mesh(self):
+        """The active probed mesh as {"xs", "ys", "matrix"}, or None."""
+        try:
+            bm = self.printer.lookup_object("bed_mesh", None)
+            zm = bm.get_mesh() if bm is not None else None
+            if zm is None:
+                return None
+            p = zm.get_mesh_params()
+            return {"xs": self._grid(p["min_x"], p["max_x"], p["x_count"]),
+                    "ys": self._grid(p["min_y"], p["max_y"], p["y_count"]),
+                    "matrix": [[round(float(v), 5) for v in row]
+                               for row in zm.get_probed_matrix()]}
+        except Exception:
+            logging.exception("LiDAR: trend page mesh")
+            return None
+
+    def _trend_payload(self):
+        """(the trend_page request, [dropped variables]): the saved lidar_*
+        and fl_* variables and the active mesh, at most TREND_MAX_PAYLOAD
+        bytes: over it, lidar_timing goes first, then the largest other
+        variables, then the mesh."""
+        vs, sizes = {}, {}
+        for k, v in self._saved().items():
+            if not isinstance(k, str) or not k.startswith(
+                    self.TREND_PREFIXES):
+                continue
+            try:
+                sizes[k] = len(json.dumps(v))
+            except (TypeError, ValueError):
+                continue
+            vs[k] = v
+        req = {"cmd": "trend_page", "vars": vs, "mesh": self._trend_mesh()}
+        dropped = []
+        order = sorted(vs, key=lambda k: (k != "lidar_timing", -sizes[k], k))
+        while order and len(json.dumps(req)) > self.TREND_MAX_PAYLOAD:
+            k = order.pop(0)
+            del vs[k]
+            dropped.append(k)
+        if len(json.dumps(req)) > self.TREND_MAX_PAYLOAD:
+            req["mesh"] = None
+            dropped.append("the mesh")
+        return req, dropped
+
+    desc_LIDAR_TREND = (
+        "Make the LiDAR trend page on the helper (trend.html in its data"
+        " folder): the saved lidar_*/fl_* values over time, the pre-flight"
+        " module temperature and coverage, the print checks, the active"
+        " mesh")
+
+    def cmd_LIDAR_TREND(self, gcmd):
+        if not self.service:
+            raise gcmd.error("LIDAR_TREND: no LiDAR service ([lidar]"
+                             " service:)")
+        req, dropped = self._trend_payload()
+        r = self._svc(req, self.TREND_PAGE_TIMEOUT)
+        gcmd.respond_info("LiDAR trend page: %s (%s snapshots)%s" % (
+            r.get("path") or "written", r.get("snapshots", "?"),
+            "" if not dropped else "; left out (over %d kB): %s" % (
+                self.TREND_MAX_PAYLOAD // 1024, ", ".join(dropped))))
 
     def _preflight_run(self, gcmd, res):
         """The checks in order; the first failure's reason, None when all

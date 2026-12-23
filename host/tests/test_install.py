@@ -56,7 +56,7 @@ class TestInstall(unittest.TestCase):
                 root, "opt/freethebeam/driver/tests")))
             for f in ("lidar_service.py", "lidar_camera.py",
                       "lidar_pa_flow.py", "lidar_bands.py", "lidar.py",
-                      "lidar_checks.py"):
+                      "lidar_checks.py", "lidar_trend.py"):
                 self.assertTrue(os.path.exists(os.path.join(
                     root, "opt/freethebeam/helper", f)), f)
             self.assertTrue(os.path.exists(os.path.join(

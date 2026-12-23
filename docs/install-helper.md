@@ -64,6 +64,7 @@ Everything is under `/var/lib/k1-lidar`:
 | `firstlayer/` | first-layer checks: `fl-<id>.json` + `.html`, `history.jsonl` |
 | `benchmarks/` | `MESH_BENCHMARK` runs, JSON + HTML |
 | `skew/` | `SKEW_SCAN` / `SKEW_CALIBRATE` data |
+| `trend/`, `trend.html` | pre-flight and print-check records (`<kind>.jsonl`), the variable snapshots and the last mesh; the trend page (`LIDAR_TREND`) |
 | `photos/<job>/`, `pf-<job>.json` + `.html` | camera calibrations: the pictures (with pose and exposure) and the PA/flow reports |
 
 Logs: `journalctl -u k1-lidar`.

@@ -21,12 +21,13 @@ mkdir -p /opt/k1-lidar /var/lib/k1-lidar
 # (an older install ran the service as root: its files change owner)
 chown -R k1lidar:k1lidar /var/lib/k1-lidar
 chmod 0750 /var/lib/k1-lidar
-# the service, the camera/PA/flow modules it imports and the shared analysis
-# (lidar.py imports lidar_checks.py)
+# the service, the camera/PA/flow modules it imports, the trend page
+# renderer (lidar_trend.py: /var/lib/k1-lidar/trend.html, mode 0640) and the
+# shared analysis (lidar.py imports lidar_checks.py)
 cp "$R/klipper/lidar.py" "$R/klipper/lidar_checks.py" "$R"/helper/lidar_*.py \
     /opt/k1-lidar/
 for m in lidar.py lidar_checks.py lidar_service.py lidar_camera.py \
-        lidar_pa_flow.py lidar_bands.py; do
+        lidar_pa_flow.py lidar_bands.py lidar_trend.py; do
     [ -f "/opt/k1-lidar/$m" ] || { echo "install.sh: missing /opt/k1-lidar/$m" >&2; exit 1; }
 done
 # the camera calibrations and the PA / flow analysis (numpy + PIL)
