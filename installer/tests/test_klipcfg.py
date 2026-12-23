@@ -43,6 +43,16 @@ class Reading(unittest.TestCase):
         self.assertEqual(cfg.origin["lidar"], os.path.join(d, "sub/b.cfg"))
         self.assertFalse(cfg.has("include a.cfg"))
 
+    def test_defined_in_every_file(self):
+        d = tree({"printer.cfg": "[gcode_macro M]\ngcode:\n  G28\n"
+                                 "[include o.cfg]\n",
+                  "o.cfg": "[gcode_macro m]\ngcode:\n  G1\n"})
+        cfg = klipcfg.read_config(os.path.join(d, "printer.cfg"))
+        self.assertEqual(cfg.defined_in("GCODE_MACRO M"),
+                         [os.path.join(d, "printer.cfg"),
+                          os.path.join(d, "o.cfg")])
+        self.assertEqual(cfg.defined_in("gcode_macro other"), [])
+
     def test_merge_later_wins(self):
         d = tree({"printer.cfg": "[bed_mesh]\nmesh_min: 5,5\nmesh_max: 9,9\n"
                                  "[include o.cfg]\n",

@@ -32,9 +32,13 @@ class Config:
         self.errors = []
         self.saved = {}
         self._names = {}        # key -> display name
+        self._files = {}        # key -> every file that has the section
 
     def _section(self, name, path):
         k = _key(name)
+        fl = self._files.setdefault(k, [])
+        if path not in fl:
+            fl.append(path)
         if k not in self._names:
             self._names[k] = name
             self.sections[name] = {}
@@ -53,6 +57,10 @@ class Config:
         if s is None:
             return default
         return s.get(option.lower(), default)
+
+    def defined_in(self, name):
+        """Every file with a [name] section, in reading order."""
+        return list(self._files.get(_key(name), []))
 
     def names(self, prefix=""):
         """Section names starting with prefix (case ignored)."""
