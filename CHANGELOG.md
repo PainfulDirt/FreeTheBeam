@@ -42,6 +42,11 @@ helper service, bridge, camera) and new checks around the print.
   `_LIDAR_PURGE` with your line purge as `variable_line_purge` (it runs when
   the switch is off or the patch can't be printed), and the patch macro
   `_LIDAR_PURGE_PATCH`. Service command `purge_analyze`.
+- **`LIDAR_LAYER_CHECK`**: mid-print check of the printed tops, report only
+  (low over 0.8 mm, high over 0.3 mm against the nozzle's height; at most
+  60 s standstill). Hook `_LIDAR_LAYER_CHECK` for the slicer's layer change
+  G-code, off until you list layers in its `variable_layers`. Service command
+  `layer_analyze`.
 - **`LIDAR_PLATE_CHECK`**: looks for something lying on the plate in this
   print's LiDAR scans (mesh, bare-plate scan: no extra scan), a bump over
   0.10 mm across two 1 mm groups or two rows. With the new `Plate_Check`

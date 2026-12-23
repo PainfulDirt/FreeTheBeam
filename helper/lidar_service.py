@@ -39,7 +39,8 @@ import time
 import lidar   # the shared reduction / analysis code (lidar.py)
 # (lidar.py put its own directory, lidar_checks', on sys.path)
 from lidar_checks import safe_name, BadName, corrmap_migrate, \
-    corrmap_grid, corrmap_at, plate_debris  # noqa: E402
+    corrmap_grid, corrmap_at, plate_debris, surface_height, \
+    layer_verdict  # noqa: E402
 
 ETX = b"\x03"
 NAN = float("nan")
@@ -597,6 +598,8 @@ class Service:
             return self.plate_check(req)
         if cmd == "purge_analyze":
             return self.purge_analyze(req)
+        if cmd == "layer_analyze":
+            return self.layer_analyze(req)
         if cmd == "benchmark_save":
             # MESH_BENCHMARK: the run as JSON + an HTML page, kept per run
             d = os.path.join(self.data_dir, "benchmarks")
@@ -735,6 +738,47 @@ class Service:
                 "median_raw": med if _finite(med) else None,
                 "coverage": cov if _finite(cov) else None,
                 "cells": res.get("cells"), "reason": res.get("reason")}
+
+    # layer_analyze: the layer check's strips, one per object
+    LAYER_SCANS = re.compile(r"layer_s\d+\Z")
+    LAYER_MAX_OBJECTS = 64
+
+    def layer_analyze(self, req):
+        """The layer check: per object (req["objects"]: [{"name", "scan"}],
+        a strip along Y through its middle) the surface heights along the
+        line centre (lidar_checks.surface_height with req["nozzle_z"], the
+        nozzle's height in the scan, and req["zero"], the LiDAR distance
+        with the nozzle on the plate) and lidar_checks.layer_verdict
+        against req["top"]. A scan that is not here or not ended gives
+        "no_data". -> {"ok": True, "job", "objects": [{"name", "verdict",
+        "median", "rows"}]}"""
+        objs = req.get("objects")
+        if not isinstance(objs, list) or len(objs) > self.LAYER_MAX_OBJECTS \
+                or not all(isinstance(o, dict) for o in objs):
+            return {"ok": False, "error": "layer_analyze: objects must be a"
+                    " list of objects (at most %d)" % (
+                        self.LAYER_MAX_OBJECTS,)}
+        for k in ("nozzle_z", "zero", "top"):
+            if not _finite(req.get(k)):
+                return {"ok": False, "error": "layer_analyze: bad %s %r"
+                        % (k, req.get(k))}
+        nz, zero, top = (float(req[k]) for k in ("nozzle_z", "zero", "top"))
+        out = []
+        for o in objs:
+            name, scan = o.get("name"), o.get("scan")
+            s = self.scans.get(scan) if isinstance(scan, str) and \
+                self.LAYER_SCANS.match(scan) else None
+            heights = []
+            if s is not None and s.get("raw") is None:
+                for h in lidar.strip_column(s["rows"]):
+                    lidar._tick()
+                    if h == h:       # -distance; NaN: nothing seen
+                        heights.append(surface_height(-h, nz, zero))
+            verdict, med = layer_verdict(heights, top)
+            out.append({"name": str(name), "verdict": verdict,
+                        "median": None if med is None else round(med, 4),
+                        "rows": len(heights)})
+        return {"ok": True, "job": req.get("job"), "objects": out}
 
     # trend_log: one JSON line per record in trend/<kind>.jsonl (LiDAR
     # pre-flight and print checks; the trend page reads them)

@@ -74,6 +74,7 @@ the path in `[gcode_shell_command k1_lidar_start]`) and what you need from
 | START_PRINT, instead of `BED_MESH_CALIBRATE` (`_START_PRINT_BED_MESH`) | `_LIDAR_START_PRINT_MESH ADAPTIVE=1` | LiDAR mesh with the `LiDAR_Mesh` switch |
 | START_PRINT, after the mesh and the nozzle touch (`_SAF_START_PRINT_AFTER_BED_MESH`) | `FILAMENT_APPLY NAME="{params.FILAMENT_NAME\|default('')}" TYPE="{params.FILAMENT_TYPE\|default('')}" NOZZLE="{params.NOZZLE\|default('')}"`, then `_LIDAR_PRINT_SCAN {rawparams}` | learned Z offset, saved flow (experimental) and PA of the filament, PA and flow calibration prints, first-layer check (0.5's `_FIRST_LAYER_OFFSET` / `_LIDAR_FLOW_APPLY` still work: wrappers) |
 | slicer layer change, layer 2 | `_FIRST_LAYER_AFTER` | first-layer check |
+| slicer layer change, every layer | `_LIDAR_LAYER_CHECK LAYER={layer_num + 1}` | mid-print top check at the layers in its `variable_layers` (none by default) |
 | END_PRINT, before moving away (`_SAF_END_PRINT_START`) | `_LIDAR_PRINT_END` | first-layer check of one-layer prints |
 | CANCEL_PRINT (`_SAF_ON_CANCEL`) | `_LIDAR_PRINT_CANCEL` | first-layer check; PA and M221 back after a cancelled calibration print |
 

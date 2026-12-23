@@ -2473,7 +2473,7 @@ class Lidar:
                     "LIDAR_PA_FLOW_CALIBRATE", "LIDAR_PA_FLOW_STEP",
                     "LIDAR_FLOW_SAVE", "LIDAR_PA_SAVE", "LIDAR_PLATE",
                     "FIRST_LAYER_BIAS", "LIDAR_PREFLIGHT", "LIDAR_SOAK",
-                    "LIDAR_PURGE_CHECK"):
+                    "LIDAR_PURGE_CHECK", "LIDAR_LAYER_CHECK"):
             fn = self._keyed(cmd, getattr(self, "cmd_" + cmd))
             if cmd in self.TEMP_LOGGED:
                 fn = self._temp_logged(cmd, fn)
@@ -3924,6 +3924,261 @@ class Lidar:
             if bm is not None:
                 bm.set_mesh(mesh)
         return round(z + self._fl_z_offset(), 5)
+
+    # ------------------------------------------------ mid-print layer check
+    LAYER_EDGE = 2.0          # mm off each Y end of an object
+    LAYER_STEP = 3.0          # mm between scan rows
+    LAYER_MIN_ROWS = 5        # rows an object's strip needs
+    LAYER_ROW_S = 0.4         # s a row costs
+    LAYER_MAX_S = 60.0        # s the print may stand still for the check
+    LAYER_SPEC = (("objects", list),)
+    LAYER_OBJECT_SPEC = (("name", str), ("verdict", str),
+                         ("median", (int, float, type(None))))
+
+    desc_LIDAR_LAYER_CHECK = (
+        "In a print: scan the printed top of every object with the LiDAR"
+        " (one strip each, at most 60 s) and report objects more than"
+        " 0.5 mm low or 0.3 mm high (LAYER= for the log); report only,"
+        " never fails")
+
+    def cmd_LIDAR_LAYER_CHECK(self, gcmd):
+        # never raises and only reports: the print goes on whatever happens
+        try:
+            self._layer_check(gcmd)
+        except Exception as e:
+            logging.exception("LIDAR_LAYER_CHECK")
+            try:
+                gcmd.respond_info("Layer check: failed (%s)" % (e,))
+            except Exception:
+                logging.exception("LIDAR_LAYER_CHECK: console")
+
+    def _layer_objects(self):
+        """The objects to check: [(name, (xmin, ymin, xmax, ymax))] of the
+        ones exclude_object has not excluded, with a polygon."""
+        objs, excluded = self._fl_status()
+        out = []
+        for o in objs:
+            if not isinstance(o, dict):
+                continue
+            name = o.get("name")
+            if name is None or str(name).upper() in excluded:
+                continue
+            poly = o.get("polygon") or []
+            try:
+                pts = [(float(p[0]), float(p[1])) for p in poly]
+            except (TypeError, ValueError, IndexError):
+                continue
+            if len(pts) < 3 or not all(lidar_checks._num(c) for p in pts
+                                       for c in p):
+                continue
+            xs, ys = [p[0] for p in pts], [p[1] for p in pts]
+            out.append((str(name), (min(xs), min(ys), max(xs), max(ys))))
+        return out
+
+    def _layer_plan(self, gcmd, objs, z, start_xy):
+        """The strips: ([(name, cx, y0, y1, rows)], skipped [(name, why)]).
+        One strip along Y through each object's centre X, LAYER_EDGE in
+        from its Y ends, rows LAYER_STEP apart, at most LAYER_MAX_S of rows
+        in all; each strip and the move to it pass _check_reach."""
+        err = self.printer.command_error
+        budget = int(round(self.LAYER_MAX_S / self.LAYER_ROW_S))
+        plan, skipped, prev = [], [], start_xy
+        for name, (x0, ya, x1, yb) in objs:
+            cx = (x0 + x1) / 2.0
+            y0 = ya + self.LAYER_EDGE
+            n = int((yb - self.LAYER_EDGE - y0) / self.LAYER_STEP) \
+                if yb - self.LAYER_EDGE > y0 else 0
+            rows = n + 1
+            if rows < self.LAYER_MIN_ROWS:
+                skipped.append((name, "too small"))
+                continue
+            if rows > budget:
+                skipped.append((name, "over the %.0f s budget"
+                                % (self.LAYER_MAX_S,)))
+                continue
+            y1 = round(y0 + n * self.LAYER_STEP, 4)
+            try:
+                self._check_reach(gcmd, [(prev[0], prev[1], cx, y0),
+                                         (cx, y0, cx, y1)], z)
+            except err as e:
+                skipped.append((name, "refused (%s)" % (e,)))
+                continue
+            plan.append((name, cx, y0, y1, rows))
+            budget -= rows
+            prev = (cx, y1)
+        return plan, skipped
+
+    def _layer_check(self, gcmd):
+        st = self.printer.lookup_object("print_stats").get_status(
+            self.reactor.monotonic())
+        if st.get("state") != "printing":
+            gcmd.respond_info("Layer check: only during a print")
+            return
+        if not self.service:
+            gcmd.respond_info("Layer check: no LiDAR service, skipped")
+            return
+        if self._preflight_blocked():
+            gcmd.respond_info(
+                "Layer check: skipped, the LiDAR pre-flight failed (%s)" % (
+                    (self.preflight or {}).get("reason") or "?",))
+            return
+        zero = lidar_checks.zero_dist(self._saved().get("lidar_zero_log"))
+        if zero is None:
+            gcmd.respond_info("Layer check: no lidar_zero_log (run"
+                              " LIDAR_TWIST_CALIBRATE)")
+            return
+        layer = self._job_param(gcmd, "LAYER", int)
+        if layer is None:
+            cur = (st.get("info") or {}).get("current_layer")
+            layer = cur if isinstance(cur, int) and \
+                not isinstance(cur, bool) else None
+        objs = self._layer_objects()
+        if not objs:
+            gcmd.respond_info("Layer check: no objects to check"
+                              " (exclude_object)")
+            return
+        gm = self.printer.lookup_object("gcode_move").get_status(
+            self.reactor.monotonic())
+        gpos, off = gm["gcode_position"], gm["homing_origin"][2]
+        # the expected top is where the nozzle is now
+        top = self.printer.lookup_object("toolhead").get_position()[2] - off
+        z = gpos[2] + self.scan_z
+        nozzle_z = z + off
+        plan, skipped = self._layer_plan(
+            gcmd, objs, z, (gpos[0] + self._xo(z), gpos[1] + self._yo(z)))
+        for name, why in skipped:
+            gcmd.respond_info("Layer check: %s skipped, %s" % (name, why))
+        if not plan:
+            gcmd.respond_info("Layer check: nothing to scan")
+            self._layer_log(layer, top, [], skipped)
+            return
+        gcmd.respond_info(
+            "Layer check%s: %d object(s), top Z%.2f, %d rows" % (
+                "" if layer is None else " (layer %d)" % (layer,),
+                len(plan), top, sum(p[4] for p in plan)))
+        results, error = self._layer_scan(gcmd, plan, gpos, z, nozzle_z,
+                                          zero, top)
+        self._layer_report(gcmd, layer, top, results, skipped, error)
+
+    def _layer_scan(self, gcmd, plan, gpos, z, nozzle_z, zero, top):
+        """The strips and their analysis, one at a time (the service keeps
+        few scans), retracted and with the bed mesh off; the print's
+        state, position, mesh and extrusion are restored on every path and
+        the laser is off. -> (results [{name, verdict, median}], error)."""
+        run = self.gcode.run_script_from_command
+        results, error = [], None
+        t0 = self.reactor.monotonic()
+        run("SAVE_GCODE_STATE NAME=_lidar_layer")
+        bm = self.printer.lookup_object("bed_mesh", None)
+        mesh, mesh_off, retracted = None, False, False
+        try:
+            run("G91\nG1 E-1 F2400\nG90")
+            retracted = True
+            if bm is not None:
+                mesh = bm.get_mesh()
+                bm.set_mesh(None)
+                mesh_off = True
+            job = self._safe_job(self._job_key())
+            for i, (name, cx, y0, y1, rows) in enumerate(plan):
+                scan = "layer_s%02d" % (i,)
+                self._scan_dwell(scan, cx, y0, y1, self.LAYER_STEP, z)
+                rep = self._svc_checked(
+                    {"cmd": "layer_analyze", "job": job,
+                     "objects": [{"name": name, "scan": scan}],
+                     "nozzle_z": round(nozzle_z, 5), "zero": zero,
+                     "top": round(top, 5)}, self.LAYER_SPEC, 60.0)
+                try:
+                    lidar_checks.check_each(rep["objects"],
+                                            self.LAYER_OBJECT_SPEC, "objects")
+                except lidar_checks.BadReply as e:
+                    raise self.printer.command_error(
+                        "LiDAR service: bad reply to layer_analyze: %s"
+                        % (e,))
+                got = [o for o in rep["objects"] if o["name"] == name]
+                if not got:
+                    raise self.printer.command_error(
+                        "LiDAR service: bad reply to layer_analyze: no %s"
+                        % (name,))
+                results.append({"name": name, "verdict": got[0]["verdict"],
+                                "median": got[0]["median"]})
+        except Exception as e:
+            if not isinstance(e, self.printer.command_error):
+                logging.exception("LIDAR_LAYER_CHECK: scan")
+            error = str(e) or type(e).__name__
+        finally:
+            down = self.printer.is_shutdown()
+            if mesh_off:
+                try:
+                    bm.set_mesh(mesh)
+                except Exception:
+                    logging.exception("LIDAR_LAYER_CHECK: mesh back")
+            try:
+                self._laser(False)
+            except Exception:
+                logging.exception("LIDAR_LAYER_CHECK: laser off")
+            if not down:
+                # back over where the print stopped, still lifted, then
+                # unretracted and down (RESTORE ... MOVE=1)
+                steps = ["G90\nG0 X%.3f Y%.3f F%.0f" % (
+                    gpos[0], gpos[1], self.speed * 60.0)]
+                if retracted:
+                    steps.append("G91\nG1 E1 F2400")
+                steps.append("RESTORE_GCODE_STATE NAME=_lidar_layer MOVE=1")
+                for s in steps:
+                    try:
+                        run(s)
+                    except Exception:
+                        logging.exception("LIDAR_LAYER_CHECK: %s",
+                                          s.split("\n")[-1])
+        gcmd.respond_info("Layer check: print paused %.0fs for the scan"
+                          % (self.reactor.monotonic() - t0,))
+        return results, error
+
+    def _layer_report(self, gcmd, layer, top, results, skipped, error):
+        """Console lines, the notify macro (warn) for low/high objects,
+        the start report event and the trend record. Report only: no PAUSE,
+        no EXCLUDE_OBJECT."""
+        flagged = []
+        for r in results:
+            v, med = r["verdict"], r["median"]
+            seen = "" if med is None else " (top %.2f mm, expected %.2f)" % (
+                med, top)
+            if v in ("low", "high"):
+                flagged.append("%s %s%s" % (r["name"], v, seen))
+                gcmd.respond_info("Layer check: %s is %s%s" % (
+                    r["name"], v.upper(), seen))
+            elif v == "no_data":
+                gcmd.respond_info("Layer check: %s: no data" % (r["name"],))
+            else:
+                gcmd.respond_info("Layer check: %s %s%s" % (r["name"], v,
+                                                            seen))
+        if error is not None:
+            gcmd.respond_info("Layer check: stopped (%s), the print goes on"
+                              % (error,))
+        if flagged:
+            self._notify("Layer check%s: %s" % (
+                "" if layer is None else " layer %d" % (layer,),
+                "; ".join(flagged)), "warn")
+        if results:
+            try:
+                sr = self.printer.lookup_object("start_report", None)
+                if sr is not None:
+                    sr.add_event("layer_check", {
+                        "layer": layer,
+                        "verdicts": dict((r["name"], r["verdict"])
+                                         for r in results),
+                        "skipped": [n for n, why in skipped]})
+            except Exception:
+                logging.exception("LIDAR_LAYER_CHECK: start report")
+        self._layer_log(layer, top, results, skipped, error)
+
+    def _layer_log(self, layer, top, results, skipped, error=None):
+        rec = {"date": time.strftime("%Y-%m-%d %H:%M:%S"), "layer": layer,
+               "top": round(top, 4), "objects": list(results),
+               "skipped": [n for n, why in skipped]}
+        if error is not None:
+            rec["error"] = str(error)[:200]
+        self._trend_log("layer", rec)
 
     desc_LIDAR_STATUS = ("Check that the LiDAR answers (firmware, module"
                          " temperature); SELFTEST=1 laser/light brightness"

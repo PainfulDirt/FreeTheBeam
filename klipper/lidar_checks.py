@@ -388,3 +388,41 @@ def purge_offset(measured_mm, height_mm, bias_mm, clamp=0.05, reject=0.15):
     if abs(diff) > reject:
         return None, round(t, 4)
     return round(max(-clamp, min(clamp, diff)), 4), round(t, 4)
+
+
+# --- mid-print layer check ---------------------------------------------
+def surface_height(dist_mm, nozzle_z, zero_dist_mm):
+    """The height above the plate of what the LiDAR sees: zero_dist_mm is
+    its distance with the nozzle on the plate (lidar_zero_log), so a
+    surface dist_mm away with the nozzle at nozzle_z is this high."""
+    return zero_dist_mm + nozzle_z - dist_mm
+
+
+def zero_dist(zero_log):
+    """The median LiDAR distance with the nozzle on the plate over the
+    lidar_zero_log entries ([stamp, dist, extruder, bed]); None when
+    there is no usable entry."""
+    if not isinstance(zero_log, (list, tuple)):
+        return None
+    vals = [float(e[1]) for e in zero_log
+            if isinstance(e, (list, tuple)) and len(e) >= 2 and _num(e[1])]
+    return _median(vals)
+
+
+LAYER_MIN_HEIGHTS = 5
+
+
+def layer_verdict(heights, top_mm, slack=0.3, low=0.5, high=0.3):
+    """One object's top surface against the expected top (mm): "no_data"
+    with fewer than 5 seen heights, "low" when the median is more than
+    slack + low below it, "high" when it is more than `high` above it,
+    else "ok". -> (verdict, median or None)."""
+    h = [float(v) for v in heights or () if _num(v)]
+    if len(h) < LAYER_MIN_HEIGHTS or not _num(top_mm):
+        return "no_data", None
+    med = _median(h)
+    if med < top_mm - slack - low:
+        return "low", med
+    if med > top_mm + high:
+        return "high", med
+    return "ok", med

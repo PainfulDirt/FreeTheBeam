@@ -204,6 +204,18 @@ class SwitchesWithoutPins(unittest.TestCase):
         self.assertGreaterEqual(min(ys), 80.0)
         self.assertLessEqual(max(ys), 92.0)
 
+    def test_layer_check_hook(self):
+        self.assertEqual(render("gcode_macro _LIDAR_LAYER_CHECK", {},
+                                params={"LAYER": "10"}, layers=[]), [])
+        self.assertEqual(render("gcode_macro _LIDAR_LAYER_CHECK", {},
+                                params={"LAYER": "10"}, layers=[10, 50]),
+                         ["LIDAR_LAYER_CHECK LAYER=10"])
+        self.assertEqual(render("gcode_macro _LIDAR_LAYER_CHECK", {},
+                                params={"LAYER": "11"}, layers=[10, 50]), [])
+        self.assertEqual(render("gcode_macro _LIDAR_LAYER_CHECK", {},
+                                params={"LAYER": "10"}, layers=[10],
+                                state="paused"), [])
+
     def test_action_switch_is_restored(self):
         c = configparser.RawConfigParser(strict=False)
         c.read(CFG)
