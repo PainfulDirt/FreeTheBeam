@@ -103,7 +103,9 @@ deployed there the same way and checked on the K1 Max without moving it.
 | Driver: `t0` in point-cloud replies | 2026-12-23 | present and before `t` (bed out of range: empty frames, 0.2 ms apart) |
 | Module watch (`lidar_module`) | 2026-12-23 | saved at the first `LIDAR_STATUS`; another module or a recalibration tested offline |
 | Over-temperature warning | offline tests | the module stayed at 43 °C |
-| `LIDAR_TIMING` from `t0` | offline tests | not yet run on the printer: values saved before 0.7.0 keep counting from `t` |
+| `LIDAR_TIMING` from `t0` | 2026-12-23, K1 Max, homed, clear plate | level 0: frame every 198.8 ms, window 130..84 ms before the reply starts (from `t`: 189..143 ms before it arrives; the ~60 ms between them is the frame's transfer), level 1: 170.3 ms, 130..74 ms; twice within 2 ms; saved with `"t0"` |
+| Dwell scan and mesh with the `t0` timing | 2026-12-23, K1 Max | `LIDAR_SCAN MODE=dwell` 40 mm: 101 rows in 25 s, none filled in from neighbours; `LIDAR_BED_MESH LEVEL=1`: 83 frames, 14 dropped (as before), range 0.196 mm |
+| Pre-flight at scan height after a move to the back right, with the skew correction | 2026-12-23, K1 Max | 0.7.0 skipped it (the start position skewed twice); fixed after 0.7.0: coverage 0.99 |
 | Raised plastic in the first-layer check | offline tests + 4 real first-layer maps | 0 / 0 / 0 / 1 cells above 0.4 mm on clean 0.2 mm prints (8 needed) |
 
 ## Not tested
