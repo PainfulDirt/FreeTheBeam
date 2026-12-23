@@ -28,6 +28,7 @@ class FakeModule(threading.Thread):
         self.captures, self.ir, self.led = 0, b'', 0
         self.laser, self.exp_log, self.fail_capture = 0, [], False
         self.timings = False             # firmware >= 1.0.16 adds them to 0x1C
+        self.temp = 43.5                 # >= 75: stream_on answers 2, streams anyway
         self.parser = ls.FrameParser()
         self.seen = []
         self.noise = True
@@ -54,8 +55,9 @@ class FakeModule(threading.Thread):
                 self.handle(cmd, p)
 
     def handle(self, cmd, p):
-        if cmd == 0x55:
-            self.reply(cmd, b'\x00')
+        if cmd == 0x55:                      # payload 01: + LED and laser GPIO state
+            extra = bytes((self.led, self.laser)) if p == b'\x01' else b''
+            self.reply(cmd, b'\x00' + extra)
         elif cmd == 0xA0:
             value = random.randint(0, 2**31 - 1)
             rnd = bytes(random.choice(b'0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz')
@@ -80,11 +82,11 @@ class FakeModule(threading.Thread):
             self.reply(cmd, b'\x00')
         elif cmd == 0x0E:
             self.reply(cmd, b'\x00')
-        elif cmd == 0x01:
-            self.stream = True
-            self.reply(cmd, b'\x00')
-        elif cmd == 0x02:
-            self.stream = False
+        elif cmd == 0x01:                    # cmd_stream_on: laser on too
+            self.stream, self.laser = True, 1
+            self.reply(cmd, b'\x02' if self.temp >= 75.0 else b'\x00')
+        elif cmd == 0x02:                    # cmd_stream_off: laser off too
+            self.stream, self.laser = False, 0
             self.reply(cmd, b'\x00')
         elif cmd == 0x0C:                    # set_stream_mode: only with stream off
             ok = not self.stream and p[0] < 2
@@ -94,7 +96,7 @@ class FakeModule(threading.Thread):
         elif cmd == 0x0D:
             self.reply(cmd, bytes((self.mode,)))
         elif cmd == 0x1C:                    # module temperature, float32 C
-            self.reply(cmd, b'\x00' + struct.pack('<f', 43.5)
+            self.reply(cmd, b'\x00' + struct.pack('<f', self.temp)
                        + (struct.pack('<4H', 10, 88, 80, 92) if self.timings else b''))
         elif cmd == 0x1E:                    # calibration: 25 float32
             self.reply(cmd, b'\x00' + struct.pack('<25f', *[i * 0.5 for i in range(25)]))
@@ -220,6 +222,36 @@ class DriverTests(unittest.TestCase):
         with self.assertRaises(ls.LidarError) as e:
             self.d.get_point_cloud()
         self.assertEqual(e.exception.code, ls.NOT_READY)
+
+    def test_over_temperature_streams_anyway(self):
+        # firmware cmd_stream_on: status 2 >= 75 C, laser and stream on anyway
+        self.d.init()
+        self.fake.temp = 76.0
+        self.assertTrue(self.d.open_flow())
+        self.assertTrue(self.d.over_temp)
+        self.assertEqual(len(self.d.get_point_cloud()), 1500)
+        self.fake.temp = 60.0
+        self.assertFalse(self.d.open_flow())
+        self.assertFalse(self.d.over_temp)
+
+    def test_status_detail(self):
+        # cmd_get_status: payload 01 adds the fill light and laser GPIO state
+        self.d.init()
+        self.assertEqual(self.d.get_status(), 0)
+        self.assertEqual(self.d.get_status(True), (0, False, False))
+        self.d.open_flow()                       # stream on = laser on
+        self.d.set_fill_light(True)
+        self.assertEqual(self.d.get_status(True), (0, True, True))
+        self.d.close_flow()                      # stream off = laser off
+        self.assertEqual(self.d.get_status(True), (0, True, False))
+
+    def test_reply_start_before_reply_end(self):
+        self.d.init()
+        self.d.open_flow()
+        t_before = ls.clock()
+        self.d.get_point_cloud()
+        t_end = ls.clock()
+        self.assertTrue(t_before <= self.d.reply_start <= t_end)
 
 
 if __name__ == '__main__':

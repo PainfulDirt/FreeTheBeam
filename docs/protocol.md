@@ -106,7 +106,7 @@ answer `status + data`. Simple commands take ~8 ms.
 
 | cmd | name (firmware) | request payload | reply |
 |---|---|---|---|
-| 0x01 / 0x02 | stream on / off | - | status |
+| 0x01 / 0x02 | stream on / off (also switch the laser on / off) | - | status: 0 ok, 1 IR sensor error (no stream), **2 = module >= 75 C: streams anyway** (a warning, the driver answers `over_temp`) |
 | 0x03 | software version | - | 3 bytes (1.0.13) |
 | 0x04 | **point cloud** | - | status + N x (x, y, z) int16 LE, µm (max 1600 points) |
 | 0x05 | calibration (sticker) | step | **never** (stores geometry in the module) |
@@ -120,7 +120,7 @@ answer `status + data`. Simple commands take ~8 ms.
 | 0x12 | restore | - | **never** |
 | 0x13 | laser on/off | 1 / 0 | status |
 | 0x14 | fill light on/off | 1 / 0 | status |
-| 0x15 / 0x16 | exposure set / get | u24 LE (default 1000) | status / 3 bytes |
+| 0x15 / 0x16 | exposure set / get | u24 LE (default 1000, 0..20000; about 1.9 µs per unit, see below) | status / 3 bytes |
 | 0x17 / 0x18 | gain set / get | u24 LE (default 1000) | status / 3 bytes |
 | 0x1B | UART config | baud index (0 1.5M, 1 2M, 2 2.5M), flow control | **saved in the module's flash**: the middleware (fixed 1.5M) can't talk to it afterwards |
 | 0x1C | module temperature (NTC next to the image sensor, ~50 ms) | - | status + float32 LE, C (nothing compensates for it) |
@@ -129,7 +129,7 @@ answer `status + data`. Simple commands take ~8 ms.
 | 0x1F | debug print (to the module's internal debug UART, not USB) | 0/1 | status |
 | 0x20 | self test (stream off first; leaves laser and fill light off) | - | code: 0 ok, bit 0 laser weak, bit 1 light weak, 4 IR sensor error, 0xFF failed |
 | 0x21 | point cloud in 2000-byte chunks | | |
-| 0x55 | status | - | error bits (0 = ok) |
+| 0x55 | status | - or `01` | error bits (0 = ok); with the payload `01` also the fill light's and the laser's on/off state (GPIO), 1 byte each |
 | 0x56 | IR picture capture | `type res` (type 0 **never**: YMODEM push, hangs; 1 raw, 2 JPEG) | status + size u24; stream must be off (status 4) |
 | 0x57 | IR picture download | mode: 0 next chunk, 1 resend last, 2 done (frees it) | status + up to 2000 bytes |
 | 0x58 / 0x59 / 0xAB | internal hang watchdog: set (**written to flash**) / get / hang on purpose | | 0x58 and 0xAB refused by the driver |
@@ -142,7 +142,10 @@ in software (~0.8 s per Mpixel); several 0x57 requests in flight download at
 the full line speed (147 KB/s). Exposure (0..20000) and gain (1000..32000)
 live in RAM only.
 
-Before authentication the module only answers 0x55, 0xA0, 0xA1, 0xAA.
+Before authentication the module only answers 0x55, 0xA0, 0xA1, 0xAA; it
+doesn't answer anything else at all (no status), so after a module reset
+with the USB port still open the driver sees a timeout and authenticates
+again.
 **Authentication** (no secret): 0xA0 answers `status, 8 bytes`; negate each
 byte (`-b & 0xff`); bytes 0-3 = int32 LE `value`, 4-7 = 4 alphanumeric chars
 `r`; key = `SHA256(str(value) + md5_hex_lowercase(r))`, sent with 0xA1 (reply
@@ -158,7 +161,33 @@ limit** (direct: 4.98/s; through the middleware ~4.3/s). The module runs on
 a 28.4 ms sensor tick: back-to-back frames come every 7 ticks (199 ms) at
 level 0, 6 (170 ms) at level 1, 5 (142 ms) at level 2, 4 (114 ms) when the
 frame is empty. A request that comes late slips the frame by a whole tick.
-ROI and exposure don't change the rate (this module refuses 0x0A, status 1).
+Exposure doesn't change the rate. ROI: 0x0A is refused (status 1, "current
+mode is normal") until 0x06 sets point cloud mode 1, which resets the level
+to 0; a centre window of 800 columns then gives 5.9 instead of 5.0 frames/s
+in stream mode 0 (fewer points to process and send).
+
+**Where the time goes** (firmware: `cmd_get_point_cloud`, `point_cloud_get`):
+in stream mode 0 the 0x04 request arms one capture; the module waits for the
+next sensor frame, finds the line (~65-70 ms), and only then sends the whole
+reply. Sending takes 10 bits per byte at 1.5 Mbaud, ~6 bytes per point:
+1520 points (level 0) ~61 ms, 760 (level 1) ~31 ms, 887 (a partly seen line
+on a dark plate at exposure 1000) ~36 ms. That is why a frame's age when its
+last byte arrives depends on the level and on how much of the line was
+found (measured: 169 ms with 887 points, 199 ms with 1472), and why
+lidar-direct.py also reports `t0`, when the reply's first bytes arrived:
+the frame's age at `t0` doesn't depend on its point count.
+
+**Exposure** (firmware `cam_sc2355cs_set_exposure`): exposure lines =
+exposure x 72 / (HTS / 2), HTS 1704 in the streaming mode: 1000 = 84 lines.
+With the measured 28.4 ms sensor frame of 1250 lines that is ~1.9 µs per
+unit (1000 = 1.9 ms, 4000 = 7.7 ms, 8000 = 15 ms; the clock is inferred,
+not read). The exposure ends at the same point of the frame whatever its
+length, so a longer exposure starts earlier: a frame's window reaches
+further back before its arrival. The register written next to it
+(0x322E/F = VTS - height - lines) goes negative above exposure ~7700 (the
+module accepts up to 20000); 8000 has been used without visible effect.
+Measured on white PLA lines on black PEI: 1488 points at 4000, 1422 at 8000
+(more saturation, fewer lines accepted).
 
 **What a frame covers** (LIDAR_TIMING, fast Z ramps over the plate, times
 taken by lidar-direct.py when the frame arrives from the module): level 0

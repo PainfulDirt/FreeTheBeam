@@ -10,7 +10,10 @@
 # that keeps asking the module for frames back-to-back (its frame clock never
 # slips, whatever the client's reaction time) and queues them; each reply
 # carries "t", the CLOCK_MONOTONIC_RAW time the frame arrived from the module
-# (Klipper's reactor clock), so dwell scans can time frames exactly. Any
+# (Klipper's reactor clock), so dwell scans can time frames exactly, and
+# "t0", when its first bytes arrived: the module only starts the reply once
+# the frame is processed, and sending ~6 B per point takes up to ~61 ms, so
+# a frame's age at "t" depends on its point count, at "t0" it doesn't. Any
 # other request, or no client asking for 2s, stops the stream first.
 #
 # Only the commands lidar.py and the helper use (plus a few harmless ones);
@@ -91,14 +94,13 @@ def log(msg):
         pass
 
 
-def clock():
-    """Klipper's reactor clock (chelper get_monotonic)."""
-    return time.clock_gettime(time.CLOCK_MONOTONIC_RAW)
+clock = ls.clock      # Klipper's reactor clock (chelper get_monotonic)
 
 
-def cloud_json(data, t=None):
+def cloud_json(data, t=None, t0=None):
     """Reply for get_point_cloud, formatted directly from the frame bytes:
-    3.5x faster than json.dumps on the K1 (7 ms per 1500 points)."""
+    3.5x faster than json.dumps on the K1 (7 ms per 1500 points). t: when
+    the frame arrived, t0: when its first bytes did (both clock())."""
     n = len(data) // 6
     a = array.array("h")
     a.frombytes(data[:n * 6])
@@ -106,6 +108,8 @@ def cloud_json(data, t=None):
         a.byteswap()
     pc = ("[%d,%d,%d]," * n % tuple(a))[:-1] if n else ""
     ts = ' "t": %.6f,' % (t,) if t is not None else ""
+    if t0 is not None:
+        ts += ' "t0": %.6f,' % (t0,)
     return ('{"control": "get_point_cloud", "result": {"code": 0,' + ts
             + ' "point_cloud": [' + pc + ']}}')
 
@@ -140,13 +144,14 @@ class Stream:
             try:
                 data = dev.request(ls.GET_POINT_CLOUD, b"", 2.0)
                 t = clock()
+                t0 = dev.reply_start or t
             except PORT_ERRORS + (ls.LidarError,) as e:
                 with self.cond:
                     self.error = e
                     self.cond.notify_all()
                 break
             with self.cond:
-                self.frames.append((t, data))
+                self.frames.append((t, t0, data))
                 self.cond.notify_all()
         with self.cond:
             self.running = False
@@ -296,13 +301,13 @@ class Server:
 
     def stream_off(self):
         """Stream off, also when it already is (the module answers that with
-        a status)."""
+        a status). The module switches the laser off with it."""
         try:
             self.dev.close_flow()
         except ls.LidarError as e:
             if e.code == ls.FAILED:
                 raise
-        self.flow = False
+        self.flow = self.laser = False
 
     def apply_stream_mode(self):
         """The module only takes a new stream mode with its stream off."""
@@ -343,7 +348,7 @@ class Server:
         c = req.get("control")
         d = self.dev
         simple = {
-            "open_flow": d.open_flow, "close_flow": d.close_flow,
+            "close_flow": d.close_flow,
             "set_laser_open": lambda: d.set_laser(True),
             "set_laser_close": lambda: d.set_laser(False),
             "set_fill_light_open": lambda: d.set_fill_light(True),
@@ -361,8 +366,8 @@ class Server:
                         raise ls.LidarError("module not ready", ls.NOT_READY)
                     self.stream.start()
                 try:
-                    t, data = self.stream.take()
-                    return cloud_json(data, t)
+                    t, t0, data = self.stream.take()
+                    return cloud_json(data, t, t0)
                 except PORT_ERRORS as e:
                     err = ls.LidarError("port error: %s" % (e,))
                 except ls.LidarError as e:
@@ -377,11 +382,22 @@ class Server:
         self.stream.stop()   # everything else talks to the module itself
         if c == "get_point_cloud":
             data = self.call(d.request, ls.GET_POINT_CLOUD, b"", 2.0)
-            return cloud_json(data, clock())
+            t = clock()
+            return cloud_json(data, t, d.reply_start or t)
+        if c == "open_flow":
+            # the module switches the laser on with the stream; >= 75 C it
+            # answers "over temperature" but streams all the same
+            hot = self.call(d.open_flow)
+            self.flow = self.laser = True
+            if hot:
+                temp = self.call(d.get_sensor_temp)
+                log("open_flow: module over temperature (%.1f C)" % (temp,))
+                return {"over_temp": True, "temp": round(temp, 2)}
+            return {}
         if c in simple:
             self.call(simple[c])
-            if c in ("open_flow", "close_flow"):
-                self.flow = c == "open_flow"
+            if c == "close_flow":
+                self.flow = self.laser = False   # stream off = laser off
             elif c in ("set_laser_open", "set_laser_close"):
                 self.laser = c == "set_laser_open"
             return {}
@@ -398,11 +414,14 @@ class Server:
             mode = req.get("mode")
             if mode not in (0, 1):
                 return BAD_PARAM
-            flow, self.stream_mode = self.flow, mode
+            flow, laser, self.stream_mode = self.flow, self.laser, mode
             self.call(self.apply_stream_mode)
+            if laser and not flow:
+                self.call(d.set_laser, True)
+                self.laser = True
             if flow:
                 self.call(d.open_flow)
-                self.flow = True
+                self.flow = self.laser = True
             log("stream mode %d" % (mode,))
             return {}
         if c == "get_stream_mode":
@@ -414,7 +433,11 @@ class Server:
             return t if t else BAD_PARAM
         if c == "get_module_info":
             cal = self.call(d.get_cal_param)
+            # the GPIO state, not what we last asked for
+            status, light, laser = self.call(d.get_status, True)
             return dict(d.info, temp=round(self.call(d.get_sensor_temp), 2),
+                        over_temp_c=ls.OVER_TEMP, status=status,
+                        light_on=light, laser_on=laser,
                         timings=self.call(d.get_timings),
                         stream_mode=self.stream_mode,
                         level=self.call(d.get_point_cloud_level),
@@ -437,10 +460,10 @@ class Server:
             time.sleep(0.3)
             counts = [len(self.call(d.request, ls.GET_POINT_CLOUD, b"", 2.0))
                       // 6 for _ in range(3)]
+            if not flow:
+                self.call(self.stream_off)    # (switches the laser off)
             if laser:
                 self.call(d.set_laser, True)
-            if not flow:
-                self.call(self.stream_off)
             self.flow, self.laser = flow, laser
             return {"points": counts}
         if c in ("get_laser_exposure", "get_laser_gain"):

@@ -69,6 +69,19 @@ UNSAFE = {0x05: 'calibration', 0x10: 'start_ota', 0x12: 'restore',
 # socket-API compatible codes (cx_ai_middleware: 101 not ready, 102 failed)
 NOT_READY, FAILED = 101, 102
 
+# stream_on (firmware cmd_stream_on) answers status 2 when the module's
+# thermometer reads >= OVER_TEMP C, but switches the laser and the stream on
+# all the same; status 1 = IR sensor error (no stream)
+OVER_TEMP_STATUS, OVER_TEMP = 2, 75.0
+
+# 1.5 Mbaud, 8N1: 10 bits per byte on the wire
+LINE_BYTES_PER_S = 150000.0
+
+
+def clock():
+    """CLOCK_MONOTONIC_RAW (Klipper's reactor clock, chelper get_monotonic)."""
+    return time.clock_gettime(time.CLOCK_MONOTONIC_RAW)
+
 
 class LidarError(Exception):
     def __init__(self, msg, code=FAILED):
@@ -155,6 +168,14 @@ class LidarSerial:
         self.parser = FrameParser()
         self.ready = False
         self.info = {}
+        # clock() when the first bytes of the last reply arrived. The module
+        # starts a point-cloud reply only once the frame is processed, and
+        # sending it takes ~6 B per point (1520 points: ~61 ms at 1.5 Mbaud),
+        # so the frame's age at the end of the reply depends on its point
+        # count (level, coverage); at its start it doesn't
+        self.reply_start = None
+        # the last stream_on answered "over temperature" (stream on anyway)
+        self.over_temp = False
 
     # -- port --------------------------------------------------------------
     def open(self):
@@ -197,6 +218,7 @@ class LidarSerial:
             raise LidarError('port not open', NOT_READY)
         os.write(self.fd, build_frame(cmd, payload))
         deadline = time.monotonic() + (self.timeout if timeout is None else timeout)
+        self.reply_start = None
         while True:
             left = deadline - time.monotonic()
             if left <= 0:
@@ -207,9 +229,12 @@ class LidarSerial:
             data = os.read(self.fd, 16384)
             if not data:
                 raise LidarError('port closed')
+            if self.reply_start is None:
+                self.reply_start = clock()
             for src, rcmd, body in self.parser.feed(data):
                 if src != 2 or rcmd != cmd:
                     self._log('ignored frame src %d cmd 0x%02x' % (src, rcmd))
+                    self.reply_start = None if not self.parser.buf else clock()
                     continue
                 if not body:
                     raise LidarError('empty reply to 0x%02x' % cmd)
@@ -287,9 +312,33 @@ class LidarSerial:
         self.ready = True
         return self.info
 
+    def get_status(self, detail=False):
+        """Module status byte (error bits: module, IR sensor I2C, laser I2C,
+        IR MIPI, algorithm; 0 = ok). detail=True: (status, fill light on,
+        laser on) as the module's GPIO state says (cmd_get_status answers
+        the two extra bytes for the payload 01; None when it doesn't)."""
+        if not detail:
+            return self.request(GET_STATUS)[0]
+        r = self.request(GET_STATUS, b'\x01')
+        if len(r) < 3:
+            return r[0], None, None
+        return r[0], bool(r[1]), bool(r[2])
+
     # -- socket-API equivalents ----------------------------------------------
     def open_flow(self):
-        self.request(STREAM_ON)
+        """Stream on (also switches the laser on). Returns True when the
+        module said "over temperature" (>= 75 C): it streams anyway, nothing
+        in the module protects against it, so that is only a warning."""
+        try:
+            self.request(STREAM_ON)
+        except LidarError as e:
+            if e.code != OVER_TEMP_STATUS:
+                raise
+            self.over_temp = True
+            self._log('stream on: module over temperature (>= %.0f C)' % OVER_TEMP)
+            return True
+        self.over_temp = False
+        return False
 
     def close_flow(self):
         self.request(STREAM_OFF)
@@ -346,7 +395,7 @@ class LidarSerial:
     def get_sensor_temp(self):
         """Module temperature in C (NTC next to the image sensor, ~50 ms).
         The firmware doesn't compensate for it; >= 75 C makes stream_on
-        answer 'over temperature' but the stream still starts."""
+        answer 'over temperature' but the stream still starts (open_flow)."""
         return struct.unpack('<f', self.request(GET_IR_SENSOR_TEMP)[:4])[0]
 
     def get_timings(self):

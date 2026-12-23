@@ -92,6 +92,36 @@ class DirectTests(unittest.TestCase):
         r = self.q(control='get_point_cloud')['result']
         self.assertEqual(len(r['point_cloud']), 1500)
         self.assertIn('t', r)
+        # t0: the first bytes of the reply, before its last ones
+        self.assertLessEqual(r['t0'], r['t'])
+        r = self.q(control='get_point_cloud', prefetch=1)['result']
+        self.assertLessEqual(r['t0'], r['t'])
+
+    def test_over_temperature_is_a_warning(self):
+        # firmware: stream_on answers 2 >= 75 C and streams anyway
+        self.fake.temp = 77.0
+        r = self.q(control='open_flow')['result']
+        self.assertEqual(r, {'code': 0, 'over_temp': True, 'temp': 77.0})
+        self.assertTrue(self.srv.flow and self.srv.laser)
+        self.assertEqual(len(self.q(control='get_point_cloud')['result']['point_cloud']), 1500)
+        self.fake.temp = 50.0
+        self.assertEqual(self.q(control='open_flow')['result'], {'code': 0})
+
+    def test_stream_off_switches_the_laser_off(self):
+        # firmware: stream_off = laser off; the driver's state follows
+        self.q(control='open_flow')
+        self.assertTrue(self.srv.laser)
+        self.q(control='close_flow')
+        self.assertFalse(self.srv.laser or self.fake.laser)
+        r = self.q(control='get_module_info')['result']
+        self.assertEqual((r['status'], r['laser_on'], r['light_on'], r['over_temp_c']),
+                         (0, False, False, 75.0))
+        self.q(control='set_laser_open')
+        self.assertTrue(self.q(control='get_module_info')['result']['laser_on'])
+        # ambient_points without a stream: laser back on, stream off afterwards
+        self.q(control='ambient_points')
+        self.assertEqual((self.srv.flow, self.srv.laser), (False, True))
+        self.assertEqual((self.fake.stream, self.fake.laser), (False, 1))
 
     def test_refused_and_bad(self):
         for c in ('set_laser_cali_step', 'create_ir_image', 'get_flow_detection', 'nonsense'):
