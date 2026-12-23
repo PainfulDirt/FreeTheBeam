@@ -62,9 +62,17 @@ curl -fsSL https://raw.githubusercontent.com/PainfulDirt/FreeTheBeam/main/get.sh
 ```
 
 `get.sh` clones the repo to the right place for the machine
-(`/usr/data/FreeTheBeam` on a K1, `~/FreeTheBeam` elsewhere) and runs
-`install.sh`.
-<!-- check: get.sh: does a Pi need `| sudo sh`, and does it then clone to the user's ~ and not /root? Can the piped script still ask questions (stdin is the pipe, so it must read /dev/tty)? Are the clone paths as written? -->
+(`/usr/data/FreeTheBeam` on a K1, `~/FreeTheBeam` elsewhere), or updates
+the checkout that is there (`git pull --ff-only`), and runs `install.sh`.
+The questions are read from the terminal, so they work through the pipe.
+
+- On a K1, run it as root (you are root there).
+- On a Pi or PC, run it as your normal user, the one Klipper runs as, and
+  without `sudo`: the checkout goes into your home folder and stays yours,
+  and `get.sh` runs `install.sh` through `sudo` itself. Run as root, it
+  stops and says so.
+- Options for `install.sh` go after `sh -s --`, e.g.
+  `... | sh -s -- --dry-run`. `FTB_DIR=DIR` clones somewhere else.
 
 Keep the checkout. The plugin and the services run from it.
 
@@ -147,14 +155,16 @@ The camera calibrations expect the module the same way round as on a K1 Max
 | `--answers FILE` | take answers from a JSON file, keys as in the table above |
 | `--dry-run` | show every action and do none of them |
 | `--preset NAME` | choose the printer preset (`k1max`, `generic`, `ender3v3se`) |
-| `--replace` | replace plugin files or links that are not from this checkout (they are backed up) |
+| `--replace` | replace plugin files or links that are not from this checkout (they are backed up), and go on past a `[lidar]` section of your own |
 | `--no-restart` | don't restart Klipper |
 | `--instance NAME` | which `printer_NAME_data` to use |
 | `--home DIR` | the home folder that holds `klipper`, if it is another user's |
-| `--moonraker URL` | Moonraker's address, if not the local default |
+| `--moonraker URL` | Moonraker's address (default `http://127.0.0.1:7125`) |
+| `--repo DIR` | the checkout to install (default: the one `install.sh` is in) |
 | `--root DIR` | work in a copy of a file system under `DIR` (for testing) |
 
-<!-- check: `sh install.sh <flags>` passes every flag through to installer/ftb_install.py, and --moonraker defaults to http://127.0.0.1:7125 -->
+`sh install.sh` passes every argument on to `installer/ftb_install.py`;
+`sh install.sh --help` lists them.
 
 An answers file for a Pi. Keys you leave out are still asked, or take their
 default with `--yes`:
@@ -199,7 +209,9 @@ installer's own files are in `<config>/freethebeam/`:
 | `user.cfg` | **your overrides** | never touched |
 | `moonraker.conf` | `[update_manager freethebeam]` | rewritten if you didn't edit it |
 | `next-steps.txt` | what is left for you to do | rewritten |
+| `helper-ip` | K1 with a remote helper: its IP (`k1max/lidar-start.sh` reads it) | rewritten |
 | `install.json` | version, your answers, a record of every action | rewritten |
+| `install-record.json` | during a run: the record so far. Left behind only by a run that stopped, which `uninstall` still takes back | removed |
 | `backup/<stamp>/` | every file the installer changed, as it was | kept |
 
 Outside that folder:
@@ -212,7 +224,6 @@ Outside that folder:
 | an include line | `moonraker.conf` |
 | a webcam entry | Moonraker's database |
 | K1: init script | `/etc/init.d/S57freethebeam` |
-| K1 with a remote helper: its IP | `k1max/helper-ip` in the checkout |
 | host: services | `lidar-direct`, `lidar-helper` (systemd) |
 | host: udev rule, for your module's serial only | `/etc/udev/rules.d/60-creality-lidar.rules` |
 | host: the service names | `printer_data/moonraker.asvc`, so Moonraker may restart them |
@@ -305,16 +316,21 @@ A helper computer keeps its own copy of the code. After an update, run
 `git pull` there and `sudo sh install.sh helper K1_IP` again. The helper and
 the printer must run the same version.
 
-To **change an answer**, run `sh install.sh` again.
-<!-- check: a second `install` - does it offer the saved answers from install.json as the defaults, or the detected ones? If detected, say so here. -->
+To **change an answer**, run `sh install.sh` again. Your saved answers
+(from `install.json`) are then the defaults, so Enter keeps them, and so
+does `--yes`. `upgrade` takes no `--answers` or `--preset`.
 
 **Check** shows what is installed, whether the links point at this checkout,
 whether the driver and helper run, whether the socket exists, and the setup
 check if Klipper is up.
 
 **Uninstall** takes back what the installer recorded: its links, services,
-init script, udev rule, include lines and webcam entry.
-<!-- check: uninstall - does it remove the webcam and restart Klipper, and what happens to k1max/helper-ip and /var/lib/lidar-helper? -->
+init script, udev rule, include lines and the webcam entry it added. A file
+you changed since the installer wrote it stays, and uninstall lists it.
+Then it restarts Klipper if it is idle (not with `--no-restart`, nor if you
+answered no to `restart`). On a K1 the driver keeps running until the next
+boot. `/var/lib/lidar-helper` (host) is removed if it is empty and kept if
+the helper saved data in it. `freethebeam/helper-ip` goes with the rest.
 These stay:
 
 - your calibration values in `variables.cfg`,
@@ -325,9 +341,10 @@ These stay:
 Remove by hand the hook lines you added to your own macros and the lines you
 added in the slicer. Without FreeTheBeam those commands don't exist.
 
-A helper computer set up with `install.sh helper` is removed by hand:
-`sudo systemctl disable --now k1-lidar`.
-<!-- check: there is no uninstall for the helper target; confirm, or replace with the command -->
+There is no uninstall for a helper computer set up with `install.sh
+helper`. Remove it by hand: `sudo systemctl disable --now k1-lidar`, then
+delete `/etc/systemd/system/k1-lidar.service` and `/opt/k1-lidar`
+(`/var/lib/k1-lidar` holds its reports).
 
 ## 7. Troubleshooting
 
@@ -337,8 +354,8 @@ link into another checkout. Run the installer from that checkout, or add
 
 **Several `printer_data` folders.** Say which one:
 `sh install.sh --instance 1` uses `printer_1_data` and the `klipper-1`
-service.
-<!-- check: with both ~/printer_data and ~/printer_2_data, detect.py has no --instance value that selects the plain printer_data -->
+service. `--instance default` uses the plain `printer_data` and the
+`klipper` service.
 
 **No module found, or several CH343 devices.** The module is a CH343 USB
 serial device (`1a86:55d3`), and some printer boards use the same chip.
@@ -372,8 +389,14 @@ left alone and the new version is next to it as `.new`. Compare the two.
 Either merge the changes into your file, or move your edits to `user.cfg`
 and copy the `.new` file over the old one.
 
-**You installed by hand before.** Remove your old `[lidar]` section, the
-includes of `lidar-k1max.cfg` and the example macros, and your boot-script
-line for `lidar-start.sh`. Macros left in your config are skipped by the
-installer, so old copies would stay in use. Use `--dry-run` first.
-<!-- check: the installer neither detects nor migrates a manual install; confirm the advice (old boot line + S57 would run lidar-start.sh twice, which is harmless but redundant) -->
+**Refused: a `[lidar]` section of your own (you installed by hand
+before).** The installer finds a `[lidar]` outside `freethebeam/` and
+stops. It doesn't move anything over for you. Remove your old `[lidar]`
+section, the includes of `lidar-k1max.cfg` and the example macros, and
+your boot-script line for `lidar-start.sh` (with `S57freethebeam` it would
+only start the driver twice, which is harmless). Macros left in your
+config are skipped by the installer, so old copies would stay in use. Or
+keep your section and add `--replace`: its values are then the defaults of
+the questions, `freethebeam/lidar.cfg` is included after it, so its options
+win one by one, and `next-steps.txt` lists the options set in both. Use
+`--dry-run` first.
