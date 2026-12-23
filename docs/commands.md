@@ -23,7 +23,7 @@ see [install-helper.md](install-helper.md)); *touch* = a touch method
 
 | Command | What it does | Needs |
 |---|---|---|
-| `LIDAR_SCAN NAME= X= Y0= Y1= [STEP=0.4] [Z=3] [MODE=dwell\|stop] [CAPTURES=3]` | Scans a strip; X/Y are where the laser looks, one profile per Y row. `NAME`: `A-Z a-z 0-9 _ . -`, no leading dot. `dwell`: one frame per row, rows locked to the frame clock (~0.2 s per row). `stop`: stop and average `CAPTURES` frames per row (~1.3 s per row). | homed; service for dwell |
+| `LIDAR_SCAN NAME= X= Y0= Y1= [STEP=0.4] [Z=3] [MODE=dwell\|stop] [CAPTURES=3]` | Scans a strip; X/Y are where the laser looks, one profile per Y row. `NAME`: `A-Z a-z 0-9 _ . -`, no leading dot. Sets `last_result` (rows, line-centre height, module temperature). `dwell`: one frame per row, rows locked to the frame clock (~0.2 s per row). `stop`: stop and average `CAPTURES` frames per row (~1.3 s per row). | homed; service for dwell |
 
 ## Bed mesh
 
@@ -134,7 +134,8 @@ Full list with comments: [`config/generic.cfg`](../config/generic.cfg).
 
 | Field | What |
 |---|---|
-| `last_result` | the last result of `LIDAR_BED_MESH`, `MESH_COMPARE`, `SKEW_SCAN`, `SKEW_CALIBRATE`, `LIDAR_PA_ANALYZE`, `LIDAR_OFFSET_CALIBRATE` |
+| `last_result` | the last result of `LIDAR_BED_MESH`, `MESH_COMPARE`, `SKEW_SCAN`, `SKEW_CALIBRATE`, `LIDAR_PA_ANALYZE`, `LIDAR_OFFSET_CALIBRATE`, `LIDAR_SCAN` (`name`, `x`, `y0`, `y1`, `scan_z`, `rows`, `secs`, `z`: the line-centre height, the median over the rows as -distance in mm, None when nothing was seen; `module_temp`) |
+| `module_temp` | the module temperature (°C) of the last reading (`LIDAR_PREFLIGHT`, `LIDAR_SCAN`, each `LIDAR_SOAK` check, and before and after the commands that log it in `lidar_runs.jsonl`); None when that reading failed or before the first |
 | `first_layer_armed` | a first-layer check waits for layer 2 |
 | `preflight_ok` | `LIDAR_PREFLIGHT` in the last 3 h: True / False; None: not run (blocks nothing) |
 | `preflight_reason` | why it failed, else empty |

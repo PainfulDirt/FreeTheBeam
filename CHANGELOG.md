@@ -59,7 +59,10 @@ helper service, bridge, camera) and new checks around the print.
   `<macro> MSG="..." LEVEL=info|warn|error` for LiDAR warnings, e.g. a
   failed pre-flight; nothing happens when the macro doesn't exist.
 - Status fields `preflight_ok`, `preflight_reason`, `plate_clear`,
-  `soak_failed`.
+  `soak_failed`, `module_temp` (the last module temperature read).
+- `LIDAR_SCAN` sets `last_result`: where it scanned, the rows, the
+  line-centre height and the module temperature, e.g. for a macro that
+  logs the bed's height over time.
 - Helper: `trend_log` keeps one JSON line per pre-flight and print check in
   `trend/<kind>.jsonl` in the data folder (a record at most 16 kB, a file
   at most 1 MB: the oldest half goes).

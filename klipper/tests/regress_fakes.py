@@ -129,6 +129,7 @@ def make_lidar(objs=None, gcode=None, service=None):
     L.plate_clear, L.notify_macro = None, "_NOTIFY"
     L.corrmap_applied = None
     L.soak_failed, L.soak_fallback = None, ""
+    L.module_temp = None
     L.pf = None
     L.pa_test = None
     return L

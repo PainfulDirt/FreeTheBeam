@@ -2438,6 +2438,9 @@ class Lidar:
         self.pa_test = None
         self.pf = None          # running PA/flow calibration (its test json)
         self.last_result = {}
+        # the module temperature (C) of the last reading, None when that
+        # failed or none was made (status module_temp)
+        self.module_temp = None
         # first-layer check of the running print (FIRST_LAYER_SCAN)
         self.fl = None
         # LIDAR_PREFLIGHT: the last result ({"ok", "reason", "time",
@@ -2495,7 +2498,8 @@ class Lidar:
                 "preflight_reason": "" if pf is None or pf["ok"]
                 else str(pf.get("reason") or ""),
                 "plate_clear": self.plate_clear,
-                "soak_failed": self.soak_failed}
+                "soak_failed": self.soak_failed,
+                "module_temp": self.module_temp}
 
     OFFSET_VARS = (("x_offset", "lidar_x_offset"),
                    ("y_offset", "lidar_y_offset"),
@@ -2973,12 +2977,23 @@ class Lidar:
         return r.get("result", {})
 
     def _module_temp(self):
-        """Module temperature in C, or None (never raises)."""
+        """Module temperature in C, or None (never raises); kept for the
+        status (module_temp)."""
         try:
             r = self._driver_msg({"control": "get_sensor_temp"}, 3.0)
-            return r.get("temp") if r.get("code") == 0 else None
+            t = r.get("temp") if r.get("code") == 0 else None
         except Exception:
+            t = None
+        self.module_temp = self._temp_or_none(t)
+        return self.module_temp
+
+    @staticmethod
+    def _temp_or_none(t):
+        """A finite float temperature, else None."""
+        if isinstance(t, bool) or not isinstance(t, (int, float)):
             return None
+        t = float(t)
+        return t if math.isfinite(t) else None
 
     def _runs_log(self):
         log = self.printer.get_start_args().get("log_file")
@@ -3152,6 +3167,8 @@ class Lidar:
         self.preflight = {"ok": ok, "reason": "" if ok else reason,
                           "time": self.reactor.monotonic(),
                           "temp": res["temp"], "coverage": res["coverage"]}
+        if res["temp"] is not None:
+            self.module_temp = self._temp_or_none(res["temp"])
         try:
             if ok:
                 msg = "LiDAR pre-flight: OK (module %s, coverage %s)%s" % (
@@ -4695,11 +4712,33 @@ class Lidar:
                         f.write("%r\n" % (row,))
             gcmd.respond_info("LiDAR scan %s: %d rows in %.0fs (%d filled in"
                               " from neighbours)" % (name, rows, secs, missed))
-            return
-        rows, secs = self._scan(
-            *args, gcmd.get_int("CAPTURES", self.captures, minval=1))
-        gcmd.respond_info("LiDAR scan %s: %d rows in %.0fs" % (
-            name, rows, secs))
+        else:
+            rows, secs = self._scan(
+                *args, gcmd.get_int("CAPTURES", self.captures, minval=1))
+            gcmd.respond_info("LiDAR scan %s: %d rows in %.0fs" % (
+                name, rows, secs))
+        self.last_result = {"cmd": "LIDAR_SCAN", "name": name,
+                            "x": args[1], "y0": args[2], "y1": args[3],
+                            "scan_z": args[5], "rows": rows,
+                            "secs": round(secs, 1),
+                            "z": self._scan_height(name),
+                            "module_temp": self._module_temp()}
+
+    def _scan_height(self, name):
+        """The line-centre height of scan `name` (mm, -distance: the median
+        over its rows, as strip_column), None when nothing was seen or the
+        heights are not to be had. Never raises (last_result)."""
+        try:
+            if self.service:
+                hs = self._svc({"cmd": "heights", "scan": name})["h"]
+                hs = [h for h in hs if lidar_checks._num(h)]
+            else:
+                hs = strip_column(self.scans[name]["rows"])
+            h = median(hs)
+            return round(h, 5) if h == h else None
+        except Exception as e:
+            logging.info("LIDAR_SCAN: heights of %s: %s", name, e)
+            return None
 
     # --------------------------------------------------------------- timing
     def _median_dist(self, raw):
