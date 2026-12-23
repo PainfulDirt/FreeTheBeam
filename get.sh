@@ -10,13 +10,17 @@
 # updated (git pull --ff-only). The questions are read from the terminal:
 # with `curl | sh` the script itself comes in on stdin.
 #
+# FTB_ROOT=DIR (tests) looks for the K1's folders under DIR, and puts the
+# K1's checkout there.
+#
 # All of it is in a function, so sh has read the whole script before it
 # runs any of it.
 main() {
     URL=https://github.com/PainfulDirt/FreeTheBeam.git
-    if [ -d /usr/data/pellcorp ]; then
-        DIR=${FTB_DIR:-/usr/data/FreeTheBeam}
-    elif [ -d /usr/data ] && [ -d /usr/apps ]; then
+    R=${FTB_ROOT:-}
+    if [ -d "$R/usr/data/pellcorp" ]; then
+        DIR=${FTB_DIR:-$R/usr/data/FreeTheBeam}
+    elif [ -d "$R/usr/data" ] && [ -d "$R/usr/apps" ]; then
         echo "get.sh: this K1 runs Creality's stock firmware: FreeTheBeam" \
             "needs Simple AF (https://pellcorp.github.io/creality-wiki/)" >&2
         exit 1

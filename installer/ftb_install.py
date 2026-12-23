@@ -12,8 +12,10 @@ error. docs/install.md has the questions, the flags and the files."""
 import argparse
 import json
 import os
+import platform
 import shlex
 import sys
+import traceback
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 if HERE not in sys.path:
@@ -135,6 +137,7 @@ def _detect(o, out, strict=True):
     """The machine; Refused for one the installer can't work on (strict:
     any problem; else only what makes the folder unknown)."""
     env = detect.detect(o.root, o.home, o.instance)
+    o.env = env     # (main's error log goes into its folder)
     header(o, out, env)
     if env.target not in ("k1", "host") or (strict and env.problems) or \
             env.ftb_dir is None:
@@ -218,6 +221,13 @@ def _restart(env, mr, tools, out, setup_check):
                              " LIDAR_STATUS again in a minute)")
         for ln in lines:
             out(ln)
+        if targets.unknown_command(lines):
+            out("")
+            out("error: %s not available: Klipper didn't load this"
+                " checkout's plugin (see klippy.log; sh install.sh check;"
+                " sh install.sh uninstall takes FreeTheBeam back)"
+                % (script,))
+            return False
     return True
 
 
@@ -250,6 +260,12 @@ def _webcam(env, a, state, mr, out):
     targets.save_state(env, state)
 
 
+def _printing(mr):
+    """A print runs or is paused (Moonraker says so): the driver and the
+    helper aren't restarted under it. Unknown is not printing."""
+    return mr.idle() is False
+
+
 def cmd_install(o, inp, out, tools):
     upgrade = o.command == "upgrade"
     env = _detect(o, out)
@@ -278,16 +294,18 @@ def cmd_install(o, inp, out, tools):
         if state is not None and not o.yes:
             out("Your saved answers (%s) are the defaults."
                 % (targets.state_path(env),))
+    mr = moonraker.Moonraker(o.moonraker)
     plan = targets.new_plan(env, state, o.dry_run, out, tools)
     try:
         if upgrade:
             new, steps = targets.upgrade(env, o.repo, plan, state=state,
-                                         out=out)
+                                         out=out, printing=_printing(mr))
         else:
             a = ask.collect(env, asker)
             out("")
             new, steps = targets.install(env, a, plan, o.repo,
-                                         replace=o.replace, state=state)
+                                         replace=o.replace, state=state,
+                                         printing=_printing(mr))
     except actions.PlanError as e:
         return _failed(env, plan, e, out)
     a = new["answers"]
@@ -298,7 +316,6 @@ def cmd_install(o, inp, out, tools):
             else "", " restart Klipper if it is idle" if a.get("restart")
             and not o.no_restart else " leave Klipper running"))
     else:
-        mr = moonraker.Moonraker(o.moonraker)
         _webcam(env, a, new, mr, out)
         if a.get("restart") and not o.no_restart:
             try:
@@ -329,8 +346,10 @@ def cmd_uninstall(o, inp, out, tools):
         if inp("Take FreeTheBeam off this printer? [y/N] ").strip().lower() \
                 not in ("y", "yes"):
             raise targets.Refused("not confirmed: nothing was changed")
+    mr = moonraker.Moonraker(o.moonraker)
     plan = actions.Plan(env, o.dry_run, out, tools=tools)
-    left, moved = targets.uninstall(env, plan, record)
+    left, moved = targets.uninstall(env, plan, record,
+                                    printing=_printing(mr))
     out("")
     if moved:
         mine = [] if o.dry_run else sorted(
@@ -347,7 +366,6 @@ def cmd_uninstall(o, inp, out, tools):
     if o.dry_run:
         out("dry run: nothing was changed.")
         return 0
-    mr = moonraker.Moonraker(o.moonraker)
     cam = (state or {}).get("webcam")
     if cam:
         try:
@@ -396,11 +414,45 @@ def cmd_helper(o, inp, out, tools):
     return 0
 
 
+ERROR_LOG = "install-error.log"
+
+
+def _crashed(o, argv, e, out):
+    """An error the installer has no words for (a bug): one line here, the
+    traceback in <freethebeam>/install-error.log (on stderr without the
+    folder). Exit status 2."""
+    tb = traceback.format_exc()
+    out("")
+    out("error: %s: %s" % (type(e).__name__, e))
+    env = getattr(o, "env", None)
+    log = None
+    if env is not None and env.ftb_dir and \
+            os.path.isdir(env.path(env.ftb_dir)):
+        log = env.ftb_dir + "/" + ERROR_LOG
+        try:
+            actions._put(env.path(log), "sh install.sh %s\nFreeTheBeam %s"
+                         " (%s), Python %s\n\n%s" % (
+                             " ".join(shlex.quote(a) for a in argv),
+                             targets.version(o.repo) or "?", o.repo,
+                             platform.python_version(), tb), 0o644)
+        except OSError:
+            log = None
+    if log is None:
+        sys.stderr.write(tb)
+        out("details: the traceback above")
+    else:
+        out("details: " + log)
+    out("(a bug in the installer: please report it with the details; if it"
+        " changed something, sh install.sh uninstall takes it back)")
+    return 2
+
+
 RUN = {"install": cmd_install, "upgrade": cmd_install,
        "uninstall": cmd_uninstall, "check": cmd_check, "helper": cmd_helper}
 
 
 def main(argv=None, inp=input, out=print):
+    argv = sys.argv[1:] if argv is None else list(argv)
     p = parser()
     try:
         o = p.parse_args(argv)
@@ -432,6 +484,8 @@ def main(argv=None, inp=input, out=print):
             OSError) as e:
         out("error: %s" % (e,))
         return 2
+    except Exception as e:     # never a bare traceback
+        return _crashed(o, argv, e, out)
 
 
 if __name__ == "__main__":

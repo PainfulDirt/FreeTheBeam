@@ -42,6 +42,9 @@ MANAGED = ("lidar.cfg", "macros.cfg", "hooks.cfg", "moonraker.conf")
 # generated only for some answers: an earlier run's goes when not wanted
 OPTIONAL = ("hooks.cfg", "moonraker.conf")
 SETUP_CHECK = "LIDAR_SETUP_CHECK"
+# not in the checkout's path: the units' ExecStart= (and the shell) would
+# take them for something else
+UNSAFE = "%\"'\\$;`"
 
 
 class Refused(Exception):
@@ -73,26 +76,80 @@ def record_path(env):
     return env.ftb_dir + "/" + RECORD
 
 
-def _load(env, path, kind):
+# the paths of each kind of record entry (actions' module doc)
+_ENTRY_PATHS = {"write": ("path",), "link": ("src", "dst"),
+                "add_line": ("path", "line"), "remove_line": ("path", "line"),
+                "run": (), "mkdir": ("path",), "remove": ("path",),
+                "move": ("src", "dst")}
+
+
+def _strs(v):
+    return isinstance(v, list) and all(isinstance(x, str) for x in v)
+
+
+def _bad_record(rec):
+    """What is wrong with a record (None: nothing)."""
+    if not isinstance(rec, list):
+        return "not a list"
+    for e in rec:
+        op = e.get("op") if isinstance(e, dict) else None
+        if not isinstance(op, str) or op not in _ENTRY_PATHS:
+            return "%r is no action" % (e,)
+        if any(not isinstance(e.get(k), str) for k in _ENTRY_PATHS[op]) \
+                or op == "run" and not (_strs(e.get("argv")) and (
+                    e.get("undo") is None or _strs(e.get("undo")))):
+            return "%r is no %s" % (e, op)
+    return None
+
+
+def _bad_state(st):
+    """The first field of install.json that sh install.sh wouldn't have
+    written (None: all are fine)."""
+    for k in ("version", "date", "target", "repo", "webcam", "saf_mesh_sha"):
+        if st.get(k) is not None and not isinstance(st[k], str):
+            return k
+    if not isinstance(st.get("answers", {}), dict):
+        return "answers"
+    hashes = st.get("hashes", {})
+    if not isinstance(hashes, dict) or not all(
+            isinstance(v, str) for v in hashes.values()):
+        return "hashes"
+    if _bad_record(st.get("record", [])):
+        return "record"
+    return None
+
+
+def _damaged(path, what):
+    return Error("%s is damaged: %s (move it away to start over)"
+                 % (path, what))
+
+
+def _load(env, path):
     real = env.path(path)
     if not os.path.exists(real):
         return None
     try:
-        with open(real) as f:
-            data = json.load(f)
+        with open(real, encoding="utf-8") as f:
+            return json.load(f)
     except (OSError, ValueError) as e:
-        raise Error("%s: %s (move it away to start over)" % (path, e))
-    if not isinstance(data, kind):
-        raise Error("%s: not what sh install.sh writes (move it away to"
-                    " start over)" % (path,))
-    return data
+        raise _damaged(path, e)
 
 
 def load_state(env):
-    """install.json, None when there is none."""
+    """install.json, None when there is none. targets.Error for one that
+    sh install.sh wouldn't have written."""
     if env.ftb_dir is None:
         return None
-    return _load(env, state_path(env), dict)
+    path = state_path(env)
+    st = _load(env, path)
+    if st is None:
+        return None
+    if not isinstance(st, dict):
+        raise _damaged(path, "not a JSON object")
+    bad = _bad_state(st)
+    if bad:
+        raise _damaged(path, bad)
+    return st
 
 
 def load_pending(env, state=None):
@@ -100,9 +157,12 @@ def load_pending(env, state=None):
     the whole history), None without one or when install.json is newer."""
     if env.ftb_dir is None:
         return None
-    rec = _load(env, record_path(env), list)
+    rec = _load(env, record_path(env))
     if rec is None:
         return None
+    bad = _bad_record(rec)
+    if bad:
+        raise _damaged(record_path(env), bad)
     if state is not None and os.path.getmtime(env.path(record_path(env))) \
             < os.path.getmtime(env.path(state_path(env))):
         return None
@@ -204,6 +264,14 @@ def precheck(env, repo, replace=False, state=None):
     """Before any change: Refused for what install must not touch without
     --replace; with it, the notes to print."""
     notes = []
+    bad = sorted(set(c for c in repo if c.isspace() or c in UNSAFE or
+                     ord(c) < 32))
+    if bad:
+        raise Refused(
+            "the checkout's path %r has %s in it: the service and boot lines"
+            " can't take that. Move the checkout (e.g. to ~/FreeTheBeam) and"
+            " run sh install.sh from there" % (
+                repo, "a space" if " " in bad else " ".join(map(repr, bad))))
     if env.target == "host" and not env.systemd:
         raise Refused(
             "no systemd here (no %s): the driver and the helper run as"
@@ -212,13 +280,23 @@ def precheck(env, repo, replace=False, state=None):
     mine = manual_lidar(env) if state is None else []
     if mine:
         if not replace:
+            if env.target == "host":
+                pieces = (
+                    "a manual install (host/install.sh). Remove that [lidar]"
+                    " section (with your include of lidar.example.cfg), then"
+                    " run sh install.sh again: it replaces host/install.sh's"
+                    " lidar-direct (and lidar-helper) service and udev rule"
+                    " with its own")
+            else:
+                pieces = (
+                    "a manual install. Remove it, with the includes of"
+                    " lidar-k1max.cfg / lidar.example.cfg and your boot line"
+                    " for lidar-start.sh, then run sh install.sh again")
             raise Refused(
-                "your config has a [lidar] section of its own (%s): a manual"
-                " install. Remove it, with the includes of lidar-k1max.cfg /"
-                " lidar.example.cfg and your boot line for lidar-start.sh,"
-                " then run sh install.sh again; or give --replace to keep it"
-                " (freethebeam/lidar.cfg is included after it, so its options"
-                " win one by one)" % (", ".join(mine),))
+                "your config has a [lidar] section of its own (%s): %s; or"
+                " give --replace to keep it (freethebeam/lidar.cfg is"
+                " included after it, so its options win one by one)"
+                % (", ".join(mine), pieces))
         notes.append("--replace: your [lidar] (%s) stays; freethebeam/"
                      "lidar.cfg is included after it, so its options win"
                      " one by one (next-steps.txt lists them)"
@@ -305,12 +383,62 @@ def _unit_path(unit):
     return "%s/%s.service" % (UNIT_DIR, unit)
 
 
-def install(env, a, plan, repo, replace=False, state=None):
+def _on_target(env, real):
+    """The target path of real (a path of this machine), None when it isn't
+    under the root (a test's checkout outside its fake root)."""
+    root = os.path.abspath(env.root).rstrip("/")
+    real = os.path.abspath(real)
+    if not root:
+        return real
+    if real.startswith(root + "/"):
+        return real[len(root):]
+    return None
+
+
+def _enable(record, unit):
+    """An earlier run's enable of unit: "manual" when it had no undo (the
+    unit was a manual install's, enabled already), "ours", None if none."""
+    for e in record:
+        if isinstance(e, dict) and e.get("op") == "run" and \
+                e.get("argv") == ["systemctl", "enable", unit]:
+            return "ours" if e.get("undo") else "manual"
+    return None
+
+
+def manual_units(env, unit_names, record, tools=None):
+    """The units of unit_names that a manual install (host/install.sh)
+    enabled: their enable is no install.sh's to take back. Asks systemctl
+    is-enabled for a unit file there that no earlier run wrote."""
+    out = []
+    for unit in unit_names:
+        was = _enable(record, unit)
+        if was == "manual":
+            out.append(unit)
+        elif was is None and not _ours(record, "write", _unit_path(unit)) \
+                and env.exists(_unit_path(unit)):
+            try:
+                r = actions._exec(["systemctl", "is-enabled", unit], tools)
+            except OSError:
+                continue
+            if r.returncode == 0:
+                out.append(unit)
+    return out
+
+
+def driver_restart_hint(env, unit_names=()):
+    if env.target == "k1":
+        return "sh %s restart" % (INIT,)
+    return "sudo systemctl restart " + " ".join(unit_names or
+                                                ["lidar-direct"])
+
+
+def install(env, a, plan, repo, replace=False, state=None, printing=False):
     """Install FreeTheBeam on env's target with the answers a, as plan's
     actions; then install.json (not in a dry run). state: the earlier
-    install.json. Returns (the new state, the text of next-steps.txt).
-    A failed action raises actions.PlanError: the record file has what was
-    done."""
+    install.json. printing: a print runs (or is paused): the driver and
+    the helper aren't restarted. Returns (the new state, the text of
+    next-steps.txt). A failed action raises actions.PlanError: the record
+    file has what was done."""
     repo = repo.rstrip("/") or "/"
     ftb = env.ftb_dir
     # everything read and made before the first change
@@ -319,6 +447,16 @@ def install(env, a, plan, repo, replace=False, state=None):
     unit_texts = units(env, a, repo) if host else {}
     rule = udev_rule(repo, a["driver_serial"]) if host else None
     before = plan.base_record
+    manual = manual_units(env, unit_texts, before, plan.tools)
+    # a manual install's k1max/helper-ip wins over freethebeam/helper-ip
+    # (lidar-start.sh): one that names another helper goes
+    leftover = _on_target(env, repo + "/k1max/helper-ip") \
+        if env.target == "k1" else None
+    if leftover is not None:
+        was = detect._read(env.path(leftover))
+        want = a["helper_ip"] if a.get("helper") == "remote" else None
+        if was is None or was == want:
+            leftover = None
 
     plan.mkdir(ftb)
     for f in PLUGINS:
@@ -343,6 +481,12 @@ def install(env, a, plan, repo, replace=False, state=None):
             plan.write(p, a["helper_ip"] + "\n", managed=False)
         elif env.exists(p):
             plan.remove(p)
+        if leftover is not None:
+            plan.out("note: %s names helper %s (a manual install's):"
+                     " lidar-start.sh would use it, not your answer (helper"
+                     " %s); it goes (uninstall puts it back)" % (
+                         leftover, was, want or a.get("helper")))
+            plan.remove(leftover)
     plan.add_line(env.printer_cfg, generate.INCLUDE, where="include")
     if "moonraker.conf" in texts:
         if env.exists(env.moonraker_conf):
@@ -356,7 +500,11 @@ def install(env, a, plan, repo, replace=False, state=None):
                          where="include")
     if env.target == "k1":
         plan.write(INIT, init_script(repo), mode=0o755, managed=False)
-        plan.run(["sh", INIT, "restart"])
+        if printing:
+            plan.out("printing: restart the driver after the print (%s)"
+                     % (driver_restart_hint(env),))
+        else:
+            plan.run(["sh", INIT, "restart"])
     if host:
         plan.write(RULE, rule, managed=False)
         plan.run(["udevadm", "control", "--reload"])
@@ -379,10 +527,22 @@ def install(env, a, plan, repo, replace=False, state=None):
             plan.remove_line(env.asvc, "lidar-helper")
         plan.run(["systemctl", "daemon-reload"])
         for unit in unit_texts:
-            plan.run(["systemctl", "enable", unit],
-                     undo=["systemctl", "disable", "--now", unit])
+            if unit in manual:
+                # enabled by host/install.sh: uninstall leaves it enabled
+                # (its unit file back) and starts it again
+                if _enable(before, unit) is None:
+                    plan.out("replacing the manual install's %s.service"
+                             % (unit,))
+                plan.run(["systemctl", "enable", unit])
+            else:
+                plan.run(["systemctl", "enable", unit],
+                         undo=["systemctl", "disable", "--now", unit])
             # also after an update: the new code runs
-            plan.run(["systemctl", "restart", unit])
+            if not printing:
+                plan.run(["systemctl", "restart", unit])
+        if printing:
+            plan.out("printing: restart the driver after the print (%s)"
+                     % (driver_restart_hint(env, list(unit_texts)),))
 
     new = {
         "version": version(repo),
@@ -405,16 +565,20 @@ def install(env, a, plan, repo, replace=False, state=None):
     return new, texts["next-steps.txt"]
 
 
-def upgrade(env, repo, plan, state=None, out=print):
+def upgrade(env, repo, plan, state=None, out=print, printing=False):
     """install() again with install.json's answers, without questions.
     Returns what install() returns."""
     state = load_state(env) if state is None else state
     if state is None:
         raise Refused("not installed by install.sh (no %s): run sh"
                       " install.sh" % (state_path(env),))
-    a = ask.collect(env, ask.Asker(state.get("answers") or {},
-                                   interactive=False, out=out))
-    return install(env, a, plan, repo, state=state)
+    saved = dict(state.get("answers") or {})
+    # the module plugged in now wins over the saved serial: that one is
+    # only a default
+    given = dict((k, v) for k, v in saved.items() if k != "driver_serial")
+    a = ask.collect(env, ask.Asker(given, interactive=False, out=out,
+                                   defaults=saved))
+    return install(env, a, plan, repo, state=state, printing=printing)
 
 
 # ------------------------------------------------------------ uninstall
@@ -440,12 +604,14 @@ def removed_dir(env, stamp):
     return d
 
 
-def uninstall(env, plan, record=None):
+def uninstall(env, plan, record=None, printing=False):
     """Take back what the record says was done (only what is still as the
-    installer left it), let systemd and udev read the files again, then move
+    installer left it), let systemd and udev read the files again (and
+    start a manual install's units again, unless printing), then move
     freethebeam/ aside, last. plan: a Plan without record_path (a record
     written later would make the folder again). Returns (what undo left in
-    place, where freethebeam/ went)."""
+    place, where freethebeam/ went: the paths in freethebeam/ are given
+    there)."""
     if plan.record_path is not None:
         raise ValueError("uninstall: the plan must not write a record")
     if record is None:
@@ -465,9 +631,22 @@ def uninstall(env, plan, record=None):
         plan.run(["udevadm", "control", "--reload"], check=False)
         plan.run(["udevadm", "trigger", "--subsystem-match=tty"],
                  check=False)
+    # a manual install's units, their files back: they run again
+    back = [u for u in ("lidar-direct", "lidar-helper")
+            if _enable(record, u) == "manual" and (
+                plan.dry_run or env.exists(_unit_path(u)))]
+    if back and printing:
+        plan.out("printing: start the manual install's driver after the"
+                 " print (%s)" % (driver_restart_hint(env, back),))
+    elif back:
+        for unit in back:
+            plan.run(["systemctl", "restart", unit], check=False)
     dst = removed_dir(env, plan.stamp)
     if not plan.move(env.ftb_dir, dst):
-        dst = None
+        return left, None
+    pre = env.ftb_dir + "/"
+    left = [dst + "/" + ln[len(pre):] if ln.startswith(pre) else ln
+            for ln in left]
     return left, dst
 
 
@@ -475,7 +654,7 @@ def uninstall(env, plan, record=None):
 
 def _line_in(path, line):
     try:
-        with open(path) as f:
+        with open(path, encoding="utf-8", errors="replace") as f:
             text = f.read()
     except OSError:
         return False
@@ -488,6 +667,24 @@ def setup_lines(mr):
     return [ln for m in mr.gcode(SETUP_CHECK) for ln in m.splitlines()]
 
 
+def unknown_command(lines):
+    """Klipper answered "Unknown command": no plugin of ours loaded."""
+    return any("unknown command" in ln.lower() for ln in lines)
+
+
+def console_problem(script, lines):
+    """Why script's console lines are no answer of the plugin's (None:
+    they are one)."""
+    if unknown_command(lines):
+        return ("%s not available: the plugin isn't this checkout's (sh"
+                " install.sh)" % (script,))
+    if not lines:
+        return "%s printed nothing" % (script,)
+    if any(ln.lstrip().startswith("!!") for ln in lines):
+        return "%s reported an error" % (script,)
+    return None
+
+
 def check(env, mr, tools=None, repo=None, state=None):
     """[(item, ok, text)]: what is installed and whether it answers."""
     out = []
@@ -495,6 +692,8 @@ def check(env, mr, tools=None, repo=None, state=None):
         state = load_state(env)
     repo = (repo or (state or {}).get("repo") or "").rstrip("/")
     have = version(repo) if repo else None
+    # nothing installed: install; else upgrade puts back what is missing
+    fix = "sh install.sh upgrade" if state is not None else "sh install.sh"
     if state is None:
         out.append(("install.json", False, "not installed by sh install.sh"
                     " (no %s)" % (state_path(env),)))
@@ -516,16 +715,15 @@ def check(env, mr, tools=None, repo=None, state=None):
                         " checkout's: sh install.sh --replace" % (
                             dst, actions._kind(real))))
         else:
-            out.append(("plugin " + f, False, "no %s: sh install.sh"
-                        " upgrade" % (dst,)))
+            out.append(("plugin " + f, False, "no %s: %s" % (dst, fix)))
     ok = _line_in(env.path(env.printer_cfg), generate.INCLUDE)
     out.append(("printer.cfg", ok, generate.INCLUDE if ok else
-                "no %s: sh install.sh upgrade" % (generate.INCLUDE,)))
+                "no %s: %s" % (generate.INCLUDE, fix)))
     answers = (state or {}).get("answers") or {}
     if env.target == "k1":
         ok = env.exists(INIT)
         out.append(("boot", ok, INIT if ok else
-                    "no %s: sh install.sh upgrade" % (INIT,)))
+                    "no %s: %s" % (INIT, fix)))
     elif env.target == "host":
         names = ["lidar-direct"]
         if answers.get("helper") == "same_host":
@@ -556,9 +754,10 @@ def check(env, mr, tools=None, repo=None, state=None):
         if ready:
             try:
                 lines = setup_lines(mr)
-                out.append(("setup check", not any("[--]" in ln
-                                                   for ln in lines),
-                            "\n".join(lines)))
+                why = console_problem(SETUP_CHECK, lines)
+                out.append(("setup check", why is None and not any(
+                    "[--]" in ln for ln in lines), "\n".join(
+                        ([why] if why else []) + lines)))
             except moonraker.MoonrakerError as e:
                 out.append(("setup check", False, "\n".join(
                     [str(e)] + list(e.lines))))

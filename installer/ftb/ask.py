@@ -78,31 +78,35 @@ def parse(raw, kind, choices=None, allow_none=False):
 class Asker:
     """answers: given answers (they win); defaults: answers that replace
     the defaults collect() passes (install.json's, on a second install), so
-    Enter keeps them; one the question can't take any more is ignored."""
+    Enter keeps them; one the question can't take any more is ignored, and
+    so is defaults that isn't a dict."""
 
     def __init__(self, answers=None, interactive=True, inp=input, out=print,
                  defaults=None):
         self.given = dict(answers or {})
         self.interactive = interactive
         self.inp, self.out = inp, out
-        self.defaults = dict(defaults or {})
+        self.defaults = dict(defaults) if isinstance(defaults, dict) else {}
         self.answers = {}
 
     def say(self, text=""):
         self.out(text)
 
     def ask(self, key, text, default, kind="str", choices=None, help=None,
-            check=None, allow_none=False, quiet=False):
+            check=None, allow_none=False, quiet=False, found=False):
         """The answer for key: the given one, else (not interactive, or
         quiet: a value the installer knows and doesn't ask for) the
-        default, else what the user types."""
+        default, else what the user types. found: the default was found on
+        this machine; a saved default doesn't replace it."""
         def accept(v):
             err = check(v) if check is not None else None
             if err:
                 raise ValueError(err)
             return v
-        if key in self.defaults and (self.defaults[key] is not None or
-                                     allow_none):
+        if found and default is not None:
+            pass
+        elif key in self.defaults and (self.defaults[key] is not None or
+                                       allow_none):
             try:
                 default = accept(parse(self.defaults[key], kind, choices,
                                        allow_none))
@@ -354,15 +358,23 @@ def collect(env, asker):
     # ---- the module (host: the udev rule names it by its USB serial)
     a["driver_serial"] = None
     if env.target == "host":
+        # the module plugged in now wins over a saved serial (a given one
+        # wins over both)
         sn = env.usb[0] if len(env.usb) == 1 else None
-        if sn is None and "driver_serial" not in asker.given:
-            asker.say("Found %d CH343 USB devices (1a86:55d3) with a serial"
-                      " number%s." % (len(env.usb), ": " + ", ".join(env.usb)
-                                      if env.usb else ""))
+        saved = asker.defaults.get("driver_serial")
+        if "driver_serial" not in asker.given:
+            if sn is None:
+                asker.say("Found %d CH343 USB devices (1a86:55d3) with a"
+                          " serial number%s." % (
+                              len(env.usb), ": " + ", ".join(env.usb)
+                              if env.usb else ""))
+            elif saved is not None and str(saved) != sn:
+                asker.say("module serial: saved %s, found %s: using %s"
+                          % (saved, sn, sn))
         asker.ask("driver_serial", "The LiDAR module's USB serial (plug it"
                   " in, or: udevadm info -a /dev/ttyACM0 | grep serial)", sn,
                   check=lambda v: None if re.match(r"^[A-Za-z0-9_.\-]+$", v)
-                  else "letters and digits only")
+                  else "letters and digits only", found=True)
 
     # ---- print hooks, Moonraker, restart
     if env.target == "k1":

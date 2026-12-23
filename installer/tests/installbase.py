@@ -30,16 +30,21 @@ SETUP_MISSING = ("LiDAR setup (FreeTheBeam 0.7.0):\n  [ok] driver: answers\n"
                  "missing: offsets")
 
 # a tool: appends its name and arguments to <dir>/calls.log, exits with
-# the number in <dir>/<name>.exit (0 without one)
+# the number in <dir>/<name>-<first argument>.exit, else <dir>/<name>.exit
+# (0 without either)
 RECORDER = """import os, sys
 d, name = sys.argv[1], sys.argv[2]
 with open(os.path.join(d, "calls.log"), "a") as f:
     f.write(" ".join([name] + sys.argv[3:]) + "\\n")
-try:
-    with open(os.path.join(d, os.path.basename(name) + ".exit")) as f:
-        code = int(f.read())
-except OSError:
-    code = 0
+base = os.path.basename(name)
+code = 0
+for n in ([base + "-" + sys.argv[3]] if len(sys.argv) > 3 else []) + [base]:
+    try:
+        with open(os.path.join(d, n + ".exit")) as f:
+            code = int(f.read())
+        break
+    except OSError:
+        pass
 sys.exit(code)
 """
 
@@ -85,8 +90,11 @@ class Handler(BaseHTTPRequestHandler):
             if script in s.errors:
                 return self.error(400, s.errors[script])
             for line in s.answers.get(script, ["%s: ok" % (script,)]):
-                s.store.append({"message": "// " + line.replace(
-                    "\n", "\n// "), "time": s.clock, "type": "response"})
+                # (an error line as Klipper's: "!! ", not "// ")
+                if not line.startswith("!! "):
+                    line = "// " + line.replace("\n", "\n// ")
+                s.store.append({"message": line, "time": s.clock,
+                                "type": "response"})
             return self.reply({"result": "ok"})
         if self.path == "/server/webcams/item":
             s.cams[body["name"]] = body
@@ -181,6 +189,8 @@ class Base(unittest.TestCase):
         self.rec = os.path.join(self.tmp, "recorder.py")
         with open(self.rec, "w") as f:
             f.write(RECORDER)
+        # a fresh machine: no unit of ours is enabled yet
+        self.fail_tool("systemctl-is-enabled")
         self.mr = FakeMoonraker()
         self.addCleanup(self.mr.close)
         self.mr.restart_log = (self.log(), "/etc/init.d/S55klipper_service"
@@ -204,7 +214,8 @@ class Base(unittest.TestCase):
             return []
 
     def fail_tool(self, tool, code=1):
-        """tool exits with code from now on"""
+        """tool ("name", or "name-subcommand") exits with code from now
+        on"""
         with open(os.path.join(self.tmp, os.path.basename(tool) + ".exit"),
                   "w") as f:
             f.write(str(code))
@@ -253,6 +264,21 @@ class Base(unittest.TestCase):
 
     def snap(self):
         return fakeroot.snapshot(self.root)
+
+    def checkout_in_root(self, target="/usr/data/FreeTheBeam"):
+        """A copy of what the installer reads from the checkout, at target
+        in the fake root (so a file in it is on the target); its real
+        path, for --repo."""
+        real = self.real(target)
+        for rel in ("klipper/lidar.py", "klipper/lidar_checks.py",
+                    "klipper/filament_store.py", "klipper/lidar.example.cfg",
+                    "k1max/lidar-k1max.cfg", "k1max/lidar-start.sh",
+                    "host/lidar-direct.service", "host/lidar-helper.service",
+                    "host/60-creality-lidar.rules", "helper/install.sh"):
+            os.makedirs(os.path.dirname(os.path.join(real, rel)),
+                        exist_ok=True)
+            shutil.copy(os.path.join(REPO, rel), os.path.join(real, rel))
+        return real
 
     def snap_without_removed(self):
         """The tree without the freethebeam.removed-* folders (the backups

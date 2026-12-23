@@ -353,6 +353,44 @@ class TestCollect(unittest.TestCase):
         self.assertFalse(a["hooks"])
         self.assertEqual(a["ytwist_x"], (100.0, 200.0))
 
+    def test_collect_found_serial_wins_over_a_saved_one(self):
+        # another module plugged in since: the one found is the default
+        root = fakeroot.pi(tempfile.mkdtemp(), usb=("NEWMODULE99",))
+        env = detect.detect(root, home="/home/pi")
+        out = Quiet()
+        a = ask.collect(env, ask.Asker(interactive=False, out=out,
+                                       defaults={"driver_serial": "OLD1"}))
+        self.assertEqual(a["driver_serial"], "NEWMODULE99")
+        self.assertIn("module serial: saved OLD1, found NEWMODULE99: using"
+                      " NEWMODULE99", out.text())
+        # interactive: the prompt offers the one found
+        prompts = []
+        a = ask.collect(env, ask.Asker(
+            interactive=True, out=Quiet(), defaults={"driver_serial": "OLD1"},
+            inp=lambda p="": prompts.append(p) or ""))
+        self.assertEqual(a["driver_serial"], "NEWMODULE99")
+        self.assertTrue(any("[NEWMODULE99]" in p for p in prompts
+                            if "serial" in p), prompts)
+        # a given serial still wins, without a word
+        out = Quiet()
+        a = ask.collect(env, ask.Asker({"driver_serial": "OLD1"},
+                                       interactive=False, out=out,
+                                       defaults={"driver_serial": "X"}))
+        self.assertEqual(a["driver_serial"], "OLD1")
+        self.assertNotIn("module serial", out.text())
+        # nothing found (or the same one): the saved one
+        root = fakeroot.pi(tempfile.mkdtemp(), usb=())
+        env = detect.detect(root, home="/home/pi")
+        out = Quiet()
+        a = ask.collect(env, ask.Asker(interactive=False, out=out,
+                                       defaults={"driver_serial": "OLD1"}))
+        self.assertEqual(a["driver_serial"], "OLD1")
+        self.assertNotIn("module serial", out.text())
+
+    def test_asker_defaults_not_a_dict(self):
+        a = ask.Asker(interactive=False, out=Quiet(), defaults=[1])
+        self.assertEqual(a.ask("x", "X", 3, "int"), 3)
+
     def test_collect_missing_stepper_clear_error(self):
         root = fakeroot.pi(tempfile.mkdtemp(), {
             "home/pi/printer_data/config/printer.cfg":

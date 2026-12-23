@@ -190,6 +190,103 @@ class Host(installbase.Base):
         self.assertIn("systemd", self.text())
         self.assertEqual(self.snap(), before)
 
+    def test_host_module_swapped_upgrade_takes_the_new_one(self):
+        self.install()
+        with open(self.real("/sys/bus/usb/devices/1-1/serial"), "w") as f:
+            f.write("NEWMODULE99\n")
+        self.assertEqual(self.run_cli("upgrade"), 0, self.text())
+        self.assertIn('ATTRS{serial}=="NEWMODULE99"', self.read(RULE))
+        self.assertIn("module serial: saved 5A1F012345, found NEWMODULE99:"
+                      " using NEWMODULE99", self.text())
+        self.assertEqual(self.state()["answers"]["driver_serial"],
+                         "NEWMODULE99")
+        # a given serial wins
+        answers = os.path.join(self.tmp, "a.json")
+        with open(answers, "w") as f:
+            json.dump({"driver_serial": "5A1F012345"}, f)
+        self.install("--answers", answers)
+        self.assertIn('ATTRS{serial}=="5A1F012345"', self.read(RULE))
+
+    def manual_install(self):
+        """What host/install.sh leaves: a [lidar] in printer.cfg, its
+        units (enabled) and rule; the snapshot before."""
+        self.put(DIRECT, "[Service]\nExecStart=/usr/bin/python3"
+                 " /opt/freethebeam/driver/lidar-direct.py\n")
+        self.put(HELPER, "[Service]\nExecStart=/usr/bin/python3"
+                 " /opt/freethebeam/helper/lidar_service.py\n")
+        self.put(RULE, 'SUBSYSTEM=="tty", ATTRS{serial}=="5A1F012345"\n')
+        self.fail_tool("systemctl-is-enabled", 0)
+
+    def test_host_manual_install_refused_names_its_pieces(self):
+        p = self.cfg + "/printer.cfg"
+        self.put(p, self.read(p) + "\n[lidar]\nx_offset: -30\n")
+        self.manual_install()
+        before = self.snap()
+        self.assertEqual(self.run_cli("install", "--yes"), 1)
+        t = self.text()
+        self.assertIn("host/install.sh", t)
+        self.assertIn("lidar-direct", t)
+        self.assertNotIn("lidar-k1max.cfg", t)
+        self.assertNotIn("lidar-start.sh", t)
+        self.assertEqual(self.snap(), before)
+
+    def test_host_manual_install_replaced_then_back(self):
+        # the units of host/install.sh were enabled: uninstall leaves them
+        # enabled (their files back) and starts them again
+        self.manual_install()
+        before = self.snap()
+        self.install()
+        self.assertIn("replacing the manual install's lidar-direct.service",
+                      self.text())
+        self.assertIn("replacing the manual install's lidar-helper.service",
+                      self.text())
+        self.install()
+        self.assertEqual(self.run_cli("uninstall", "--yes"), 0, self.text())
+        self.assertEqual(self.snap_without_removed(), before)
+        calls = self.calls()
+        self.assertNotIn("systemctl disable --now lidar-direct", calls)
+        self.assertNotIn("systemctl disable --now lidar-helper", calls)
+        i = len(calls) - 1 - calls[::-1].index("systemctl daemon-reload")
+        self.assertIn("systemctl restart lidar-direct", calls[i:])
+        self.assertIn("systemctl restart lidar-helper", calls[i:])
+
+    def test_host_printing_driver_not_restarted(self):
+        self.mr.print_state = "printing"
+        self.install()
+        calls = self.calls()
+        self.assertIn("systemctl enable lidar-direct", calls)
+        self.assertNotIn("systemctl restart lidar-direct", calls)
+        self.assertNotIn("systemctl restart lidar-helper", calls)
+        self.assertNotIn("systemctl restart klipper", calls)
+        self.assertIn("printing: restart the driver after the print (sudo"
+                      " systemctl restart lidar-direct lidar-helper)",
+                      self.text())
+
+    def test_host_paused_driver_not_restarted(self):
+        self.mr.print_state = "paused"
+        answers = os.path.join(self.tmp, "a.json")
+        with open(answers, "w") as f:
+            json.dump({"helper": "none"}, f)
+        self.install("--answers", answers)
+        self.assertNotIn("systemctl restart lidar-direct", self.calls())
+        self.assertIn("(sudo systemctl restart lidar-direct)", self.text())
+
+    def test_host_moonraker_unknown_driver_restarted(self):
+        url, sock = installbase.nobody()
+        self.addCleanup(sock.close)
+        self.install(moonraker_url=url)
+        self.assertIn("systemctl restart lidar-direct", self.calls())
+
+    def test_host_repo_path_with_a_space_refused(self):
+        import shutil
+        d = os.path.join(self.tmp, "my checkout")
+        shutil.copytree(os.path.join(REPO, "host"), os.path.join(d, "host"))
+        before = self.snap()
+        self.assertEqual(self.run_cli("install", "--yes", "--repo", d), 1)
+        self.assertIn("'%s'" % (d,), self.text())
+        self.assertIn("space", self.text())
+        self.assertEqual(self.snap(), before)
+
     def test_upgrade_takes_no_answers(self):
         self.install()
         after = self.snap()

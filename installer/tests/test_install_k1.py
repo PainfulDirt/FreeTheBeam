@@ -397,6 +397,165 @@ class K1(installbase.Base):
         self.assertEqual(self.run_cli("check"), 1)
         self.assertIn("[--] install.json", self.text())
 
+    def test_damaged_install_json(self):
+        # a damaged install.json: exit 2 naming the field, no traceback
+        self.install()
+        p = self.real(self.ftb + "/install.json")
+        with open(p) as f:
+            good = json.load(f)
+        for field, bad in (("answers", "x"), ("answers", [1]),
+                           ("hashes", [1, 2]), ("hashes", {"a": 1}),
+                           ("record", "abc"), ("record", [1]),
+                           ("record", [{"op": 5}]),
+                           ("record", [{"op": "write"}]),
+                           ("record", [{"op": "run", "argv": "sh x"}]),
+                           ("webcam", 5)):
+            for cmd in (["install", "--yes"], ["upgrade"],
+                        ["uninstall", "--yes"], ["check"]):
+                with self.subTest(field=field, bad=bad, cmd=cmd[0]):
+                    with open(p, "w") as f:
+                        json.dump(dict(good, **{field: bad}), f)
+                    self.assertEqual(self.run_cli(*cmd), 2, self.text())
+                    self.assertIn("%s is damaged: %s" % (
+                        self.ftb + "/install.json", field), self.text())
+        with open(p, "w") as f:
+            f.write("{not json")
+        self.assertEqual(self.run_cli("upgrade"), 2)
+        self.assertIn("is damaged", self.text())
+
+    def test_damaged_record_file(self):
+        self.put(self.ftb + "/install-record.json", '{"op": "write"}')
+        self.assertEqual(self.run_cli("uninstall", "--yes"), 2)
+        self.assertIn(self.ftb + "/install-record.json is damaged",
+                      self.text())
+
+    def test_check_non_utf8_printer_cfg(self):
+        self.install()
+        with open(self.real(self.cfg + "/printer.cfg"), "ab") as f:
+            f.write(b"# caf\xe9\n")
+        self.put("/tmp/ai_server_uds", "")
+        self.assertEqual(self.run_cli("check"), 0, self.text())
+        self.assertIn("[ok] printer.cfg", self.text())
+
+    def test_unexpected_error_logged(self):
+        from ftb import targets
+        self.install()
+        with mock.patch.object(targets, "install",
+                               side_effect=RuntimeError("boom")):
+            code = self.run_cli("install", "--yes")
+        self.assertEqual(code, 2)
+        log = self.ftb + "/install-error.log"
+        self.assertIn("error: RuntimeError: boom", self.text())
+        self.assertIn("details: " + log, self.text())
+        self.assertIn("Traceback", self.read(log))
+        self.assertIn("RuntimeError: boom", self.read(log))
+
+    def test_unexpected_error_without_the_folder(self):
+        from ftb import targets
+        with mock.patch.object(targets, "install",
+                               side_effect=RuntimeError("boom")), \
+                mock.patch("sys.stderr") as err:
+            code = self.run_cli("install", "--yes")
+        self.assertEqual(code, 2)
+        self.assertIn("error: RuntimeError: boom", self.text())
+        self.assertIn("details: the traceback above", self.text())
+        written = "".join(c.args[0] for c in err.write.call_args_list)
+        self.assertIn("Traceback", written)
+        self.assertFalse(os.path.exists(self.real(self.ftb)))
+
+    def test_k1_leftover_checkout_helper_ip(self):
+        # a manual install's k1max/helper-ip would win over the answer:
+        # backed up and removed; uninstall puts it back
+        repo = self.checkout_in_root()
+        with open(os.path.join(repo, "k1max", "helper-ip"), "w") as f:
+            f.write("192.168.1.50\n")
+        before = self.snap()
+        self.install("--repo", repo)
+        self.assertFalse(os.path.exists(os.path.join(repo, "k1max",
+                                                     "helper-ip")))
+        self.assertIn("/usr/data/FreeTheBeam/k1max/helper-ip", self.text())
+        self.assertIn("192.168.1.50", self.text())
+        self.assertEqual(self.run_cli("uninstall", "--yes", "--repo", repo),
+                         0, self.text())
+        self.assertEqual(self.snap_without_removed(), before)
+
+    def test_k1_checkout_helper_ip_same_answer_kept(self):
+        repo = self.checkout_in_root()
+        with open(os.path.join(repo, "k1max", "helper-ip"), "w") as f:
+            f.write("192.168.1.34\n")
+        answers = os.path.join(self.tmp, "a.json")
+        with open(answers, "w") as f:
+            json.dump({"helper": "remote", "helper_ip": "192.168.1.34"}, f)
+        self.install("--repo", repo, "--answers", answers)
+        self.assertTrue(os.path.exists(os.path.join(repo, "k1max",
+                                                    "helper-ip")))
+
+    def test_k1_printing_driver_not_restarted(self):
+        self.mr.print_state = "printing"
+        self.install()
+        self.assertNotIn("sh %s restart" % (INIT,), self.calls())
+        self.assertIn("printing: restart the driver after the print (sh"
+                      " %s restart)" % (INIT,), self.text())
+        # the init script is there for the next boot
+        self.assertTrue(os.path.exists(self.real(INIT)))
+
+    def test_k1_uninstall_left_names_the_moved_folder(self):
+        self.install()
+        p = self.ftb + "/lidar.cfg"
+        self.put(p, self.read(p) + "# mine\n")
+        self.assertEqual(self.run_cli("uninstall", "--yes"), 0, self.text())
+        # the summary at the end: where the file is now
+        i = self.lines.index("left in place (changed since the installer"
+                             " made it):")
+        left = [ln for ln in self.lines[i + 1:] if ln.startswith("  ")]
+        self.assertEqual(len(left), 1, self.text())
+        self.assertRegex(left[0], r"^  %s/freethebeam\.removed-[^/]+/"
+                         r"lidar\.cfg \(changed since" % (
+                             re.escape(self.cfg),))
+
+    def test_k1_check_unknown_command(self):
+        # an older plugin: Klipper answers the command as unknown
+        self.install()
+        self.put("/tmp/ai_server_uds", "")
+        for answer, want in (
+                (['Unknown command:"LIDAR_SETUP_CHECK"'],
+                 "[--] setup check: LIDAR_SETUP_CHECK not available: the"
+                 " plugin isn't this checkout's (sh install.sh)"),
+                ([], "[--] setup check"),
+                (["!! LIDAR_SETUP_CHECK: something failed"],
+                 "[--] setup check")):
+            with self.subTest(answer=answer):
+                self.mr.answers["LIDAR_SETUP_CHECK"] = answer
+                self.assertEqual(self.run_cli("check"), 1)
+                self.assertIn(want, self.text())
+
+    def test_k1_unknown_command_after_restart(self):
+        self.mr.answers["LIDAR_STATUS"] = ['Unknown command:"LIDAR_STATUS"']
+        self.assertEqual(self.run_cli("install", "--yes"), 2, self.text())
+        self.assertIn("LIDAR_STATUS not available", self.text())
+
+    def test_k1_check_hints_without_install_json(self):
+        # nothing installed: the hints say install, never upgrade
+        self.assertEqual(self.run_cli("check"), 1)
+        bad = [ln for ln in self.lines if ln.startswith("[--]")]
+        self.assertTrue(any("sh install.sh" in ln for ln in bad), bad)
+        self.assertFalse(any("upgrade" in ln for ln in bad), bad)
+        # installed, the include gone: upgrade puts it back
+        self.install()
+        p = self.cfg + "/printer.cfg"
+        self.put(p, self.read(p).replace(INCLUDE, ""))
+        self.assertEqual(self.run_cli("check"), 1)
+        self.assertIn("[--] printer.cfg: no %s: sh install.sh upgrade"
+                      % (INCLUDE,), self.text())
+
+    def test_repo_path_with_a_space_refused(self):
+        d = os.path.join(self.tmp, "my checkout")
+        os.makedirs(d)
+        before = self.snap()
+        self.assertEqual(self.run_cli("install", "--yes", "--repo", d), 1)
+        self.assertIn("my checkout", self.text())
+        self.assertEqual(self.snap(), before)
+
     def test_unfaked_tool_under_a_root_is_refused(self):
         # under --root no command of the real system runs unless faked
         self.TOOLS = ("/etc/init.d/S55klipper_service",)
@@ -476,6 +635,18 @@ class Cli(unittest.TestCase):
         self.assertIsNone(ftb_install.need_root(env, False, euid=1000))
 
 
+def script_env(d, **kw):
+    """The environment of a get.sh / install.sh test: HOME, FTB_DIR and
+    FTB_ROOT (get.sh's machine probes) all under d, never a real path."""
+    env = dict(os.environ, HOME=os.path.join(d, "home"),
+               FTB_DIR=os.path.join(d, "checkout"),
+               FTB_ROOT=os.path.join(d, "machine"))
+    for k in ("HOME", "FTB_ROOT"):
+        os.makedirs(env[k], exist_ok=True)
+    env.update(kw)
+    return {k: v for k, v in env.items() if v is not None}
+
+
 class Scripts(unittest.TestCase):
     def test_scripts_parse(self):
         for rel in ("install.sh", "get.sh", "k1max/lidar-start.sh"):
@@ -486,10 +657,12 @@ class Scripts(unittest.TestCase):
             self.assertEqual(r.returncode, 0, rel + r.stdout)
 
     def test_install_sh_runs(self):
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d, True)
         r = subprocess.run(["sh", os.path.join(REPO, "install.sh"), "--help"],
-                           stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                           stderr=subprocess.STDOUT, universal_newlines=True,
-                           timeout=60)
+                           env=script_env(d), stdin=subprocess.DEVNULL,
+                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                           universal_newlines=True, timeout=60)
         self.assertEqual(r.returncode, 0, r.stdout)
         self.assertIn("uninstall", r.stdout)
 
@@ -503,17 +676,18 @@ class Scripts(unittest.TestCase):
         os.chmod(fake, 0o755)
         r = subprocess.run(
             ["sh", os.path.join(REPO, "install.sh"), "--help"],
-            env=dict(os.environ, PATH=d + os.pathsep + os.environ["PATH"]),
+            env=script_env(d, PATH=d + os.pathsep + os.environ["PATH"]),
             stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT, universal_newlines=True, timeout=60)
         self.assertEqual(r.returncode, 1, r.stdout)
         self.assertIn("3.8", r.stdout)
 
-    def test_get_sh_clones_then_pulls(self):
+    def get_sh(self, uid="1000", machine=(), **env):
+        """Run get.sh twice with fake git / sudo / id; (exit codes, the log
+        lines, d)."""
         d = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, d, True)
-        home, bin_ = os.path.join(d, "home"), os.path.join(d, "bin")
-        os.makedirs(home)
+        bin_ = os.path.join(d, "bin")
         os.makedirs(bin_)
         log = os.path.join(d, "log")
         tools = {
@@ -523,26 +697,36 @@ class Scripts(unittest.TestCase):
                    " echo 'echo \"install.sh $*\" >> %s' > \"$3/install.sh\";"
                    " fi\n" % (log, log),
             "sudo": "echo \"sudo $*\" >> %s\nexec \"$@\"\n" % (log,),
-            "id": "echo 1000\n",
+            "id": "echo %s\n" % (uid,),
         }
         for name, body in tools.items():
             p = os.path.join(bin_, name)
             with open(p, "w") as f:
                 f.write("#!/bin/sh\n" + body)
             os.chmod(p, 0o755)
-        env = dict(os.environ, HOME=home,
-                   PATH=bin_ + os.pathsep + os.environ["PATH"])
-        env.pop("FTB_DIR", None)
+        e = script_env(d, PATH=bin_ + os.pathsep + os.environ["PATH"],
+                       **env)
+        for m in machine:
+            os.makedirs(os.path.join(e["FTB_ROOT"], m.lstrip("/")))
+        codes = []
         for _ in range(2):
             r = subprocess.run(
-                ["sh", os.path.join(REPO, "get.sh"), "--dry-run"], env=env,
+                ["sh", os.path.join(REPO, "get.sh"), "--dry-run"], env=e,
                 stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                 stderr=subprocess.STDOUT, universal_newlines=True,
                 timeout=60, start_new_session=True)
-            self.assertEqual(r.returncode, 0, r.stdout)
-        with open(log) as f:
-            lines = f.read().splitlines()
-        dest = os.path.join(home, "FreeTheBeam")
+            codes.append((r.returncode, r.stdout))
+        try:
+            with open(log) as f:
+                lines = f.read().splitlines()
+        except OSError:
+            lines = []
+        return codes, lines, d
+
+    def test_get_sh_clones_then_pulls(self):
+        codes, lines, d = self.get_sh()
+        self.assertEqual([c for c, _ in codes], [0, 0], codes)
+        dest = os.path.join(d, "checkout")
         self.assertEqual(lines, [
             "git clone https://github.com/PainfulDirt/FreeTheBeam.git "
             + dest,
@@ -552,6 +736,36 @@ class Scripts(unittest.TestCase):
             "sudo sh %s/install.sh --dry-run" % (dest,),
             "install.sh --dry-run"])
 
+    def test_get_sh_home_by_default(self):
+        codes, lines, d = self.get_sh(FTB_DIR=None)
+        self.assertEqual([c for c, _ in codes], [0, 0], codes)
+        self.assertEqual(lines[0], "git clone https://github.com/PainfulDirt/"
+                         "FreeTheBeam.git " + os.path.join(d, "home",
+                                                           "FreeTheBeam"))
+
+    def test_get_sh_on_a_k1(self):
+        # Simple AF, as root: no sudo; the default place is the K1's
+        codes, lines, d = self.get_sh(uid="0", machine=["/usr/data/pellcorp"],
+                                      FTB_DIR=None)
+        self.assertEqual([c for c, _ in codes], [0, 0], codes)
+        dest = os.path.join(d, "machine", "usr", "data", "FreeTheBeam")
+        self.assertEqual(lines[:2], [
+            "git clone https://github.com/PainfulDirt/FreeTheBeam.git "
+            + dest, "install.sh --dry-run"])
+
+    def test_get_sh_stock_k1_refused(self):
+        codes, lines, d = self.get_sh(uid="0",
+                                      machine=["/usr/data", "/usr/apps"])
+        self.assertEqual([c for c, _ in codes], [1, 1])
+        self.assertIn("Simple AF", codes[0][1])
+        self.assertEqual(lines, [])
+
+    def test_get_sh_root_on_a_host_refused(self):
+        # (without FTB_DIR on purpose: it stops before any git)
+        codes, lines, d = self.get_sh(uid="0", FTB_DIR=None)
+        self.assertEqual([c for c, _ in codes], [1, 1])
+        self.assertIn("not as root", codes[0][1])
+        self.assertEqual(lines, [])
 
 if __name__ == "__main__":
     unittest.main()

@@ -98,7 +98,7 @@ machines.
 | `zero_ref` | `[bed_mesh] zero_reference_position` | `[safe_z_home]`, else the middle of the bed | Only asked if `[bed_mesh]` exists and has none. Must be where Z is homed or touched. `none` leaves it out. |
 | `helper` | Where the analysis runs | K1: `local`. Host: `same_host` | K1: `local`, `remote`, `none`. Host: `same_host`, `none`. See below. |
 | `helper_ip` | Helper computer's IP | (none) | Only with `remote`. An IP or a host name. |
-| `driver_serial` | The module's USB serial | the one module found | Host only. |
+| `driver_serial` | The module's USB serial | the one module found | Host only. The module found wins over a saved serial (a swapped module); one in `--answers` wins over both. |
 | `hooks` | Hook into Simple AF's print macros | yes | K1 only. Adds only hooks you haven't defined. |
 | `update_manager` | Add to Moonraker's update manager | yes if there is a `moonraker.conf` | |
 | `webcam` | Add the module's IR camera as a webcam | yes with `k1max` and Moonraker | Shows while the `LiDAR_Camera` switch is on. |
@@ -193,7 +193,8 @@ Check the output, then run it again without `--dry-run`.
 `driver_serial` when no module (or more than one) is found.
 
 The exit code is 0 when it worked, 1 when the installer refused (it prints
-why) and 2 on an error.
+why) and 2 on an error. An error the installer has no words for (a bug)
+prints one line and puts the details in `freethebeam/install-error.log`.
 
 ## 4. What it writes
 
@@ -212,6 +213,7 @@ installer's own files are in `<config>/freethebeam/`:
 | `helper-ip` | K1 with a remote helper: its IP (`k1max/lidar-start.sh` reads it) | rewritten |
 | `install.json` | version, your answers, a record of every action | rewritten |
 | `install-record.json` | during a run: the record so far. Left behind only by a run that stopped, which `uninstall` still takes back | removed |
+| `install-error.log` | only after an unexpected error: the details, for a bug report | kept |
 | `backup/<stamp>/` | every file the installer changed, as it was | kept |
 
 Outside that folder:
@@ -238,7 +240,8 @@ mesh_max: 260, 260
 
 The installer never:
 
-- restarts Klipper while a print is running or paused,
+- restarts Klipper, the driver or the helper while a print is running or
+  paused,
 - moves the printer,
 - sends anything to the LiDAR module itself (the check after install runs
   `LIDAR_STATUS` and `LIDAR_SETUP_CHECK` through Moonraker),
@@ -308,7 +311,7 @@ sh install.sh uninstall
 
 **Upgrade** applies your saved answers to the new version without asking. It
 rewrites the generated files, links and services, restarts the driver and
-helper, and restarts Klipper if idle. Update the checkout first (`git pull`,
+helper (not while a print runs or is paused), and restarts Klipper if idle. Update the checkout first (`git pull`,
 or Moonraker's update manager), then run `upgrade`. **Also run it after a
 Moonraker update**: the update changes the code but not the generated files.
 
@@ -322,14 +325,16 @@ does `--yes`. `upgrade` takes no `--answers` or `--preset`.
 
 **Check** shows what is installed, whether the links point at this checkout,
 whether the driver and helper run, whether the socket exists, and the setup
-check if Klipper is up.
+check if Klipper is up. A Klipper that answers `Unknown command` to
+`LIDAR_SETUP_CHECK` runs no plugin of this checkout's: run `sh install.sh`.
 
 **Uninstall** takes back what the installer recorded: its links, services,
 init script, udev rule, include lines and the webcam entry it added. A file
 you changed since the installer wrote it stays, and uninstall lists it.
 Then it restarts Klipper if it is idle (not with `--no-restart`, nor if you
 answered no to `restart`). On a K1 the driver keeps running until the next
-boot. `/var/lib/lidar-helper` (host) is removed if it is empty and kept if
+boot. Services that `host/install.sh` had installed and enabled before get
+their unit files back, stay enabled and are started again. `/var/lib/lidar-helper` (host) is removed if it is empty and kept if
 the helper saved data in it. `freethebeam/helper-ip` goes with the rest.
 These stay:
 
@@ -368,14 +373,20 @@ udevadm info -a /dev/ttyACM0 | grep serial
 Give that serial at the `driver_serial` question, or as
 `"driver_serial": "..."` in an answers file.
 
-**Klipper is printing.** Nothing is restarted. Restart when the print is
-done (a `RESTART` in the console is not enough, the plugin only reloads with
-the service):
+**Klipper is printing.** Nothing is restarted: not Klipper, and not the
+driver or the helper either. Restart them when the print is done (a
+`RESTART` in the console is not enough, the plugin only reloads with the
+service):
 
 ```
-/etc/init.d/S55klipper_service restart      # K1
-sudo systemctl restart klipper              # host
+sh /etc/init.d/S57freethebeam restart          # K1: the driver
+/etc/init.d/S55klipper_service restart         # K1: Klipper
+sudo systemctl restart lidar-direct klipper   # host (and lidar-helper)
 ```
+
+**Refused: the checkout's path has a space in it.** The service and boot
+lines can't take a space (or one of `% " ' \ $ ;` and a backquote). Move
+the checkout, e.g. to `~/FreeTheBeam`, and run the installer from there.
 
 **Stock Creality firmware.** Install
 [Simple AF](https://pellcorp.github.io/creality-wiki/) first. The stock
@@ -400,3 +411,13 @@ keep your section and add `--replace`: its values are then the defaults of
 the questions, `freethebeam/lidar.cfg` is included after it, so its options
 win one by one, and `next-steps.txt` lists the options set in both. Use
 `--dry-run` first.
+
+On a host the manual install is `host/install.sh`: remove your `[lidar]`
+section (and your include of `lidar.example.cfg`). The installer then
+replaces its `lidar-direct` (and `lidar-helper`) unit and its udev rule,
+says so, and backs them up; `uninstall` puts them back and starts them
+again. `/opt/freethebeam` stays: remove it once the new install works.
+
+On a K1, a `k1max/helper-ip` in the checkout (from a manual install) would
+win over your answer, so the installer backs it up and removes it when it
+names another helper; `uninstall` puts it back.
