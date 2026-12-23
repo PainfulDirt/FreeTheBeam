@@ -92,6 +92,23 @@ helper service, bridge, camera) and new checks around the print.
 - Driver: point-cloud replies carry `t0`, when the reply's first bytes
   arrived (the reply takes ~6 bytes per point to send, so its end depends
   on the point count).
+- `LIDAR_TIMING` measures from `t0` when the driver sends it and saves the
+  level as `[period, latency, start, end, "t0"]`; dwell and moving scans
+  then count from `t0` too, so a frame with more points no longer looks
+  older. Values saved before keep counting from the reply's end.
+- Module over temperature: when the module is at or over its own 75 °C
+  limit, switching the laser on says so in the console (at most every
+  10 minutes); `LIDAR_STATUS` warns from 70 °C, and `LIDAR_PREFLIGHT`'s
+  upper limit is the module's own 75 °C instead of 80 °C with the new
+  driver.
+- Module watch: the module's serial number and its own calibration (a
+  CRC of `get_module_info`'s `cal`) are saved as `lidar_module`, the first
+  time and at each saved `LIDAR_OFFSET_CALIBRATE`. Another module, or the
+  same one recalibrated, makes `LIDAR_STATUS` and `LIDAR_PREFLIGHT` (and
+  the notify macro) say to run `LIDAR_OFFSET_CALIBRATE`, `LIDAR_TIMING` and
+  `LIDAR_GRID_CALIBRATE` again; the pre-flight still passes.
+- `LIDAR_STATUS` shows the module's status, laser and fill-light state
+  (new driver).
 
 ### Changed
 - **Saved values are kept per filament and nozzle**: the key is
@@ -174,6 +191,7 @@ helper service, bridge, camera) and new checks around the print.
   and `NOZZLE=[nozzle_diameter]` to START_PRINT in the slicer (or save
   `nozzle_diameter`). Values saved by 0.6.0 are used for the 0.4 nozzle
   only; with another nozzle they are measured or learned again.
+- Run `LIDAR_TIMING` again with the new driver to measure from `t0`.
 - New module `klipper/lidar_checks.py`, imported by `lidar.py`: link it
   next to `lidar.py` (install-k1max.md, install-other-printer.md). Run
   `helper/install.sh PRINTER_IP` or `host/install.sh --helper` again: the

@@ -395,8 +395,9 @@ class TestTiming(unittest.TestCase):
         self.lidar._timing_frames = Recorder(result=[
             (pt, 4000 + 100.0 * (pt - 0.2)) for pt in pts])
         toolhead = self.printer.lookup_object("toolhead")
-        period, lats = self.lidar._timing_run(toolhead, _Mcu(), _Trapq(),
-                                              3.0, 1.5, 5.0, 1)
+        period, lats, ref = self.lidar._timing_run(
+            toolhead, _Mcu(), _Trapq(), 3.0, 1.5, 5.0, 1)
+        self.assertEqual(ref, "t")     # the frames carry no "t0"
         self.assertAlmostEqual(period, 1.0)
         self.assertEqual(len(lats), len(pts))
         for lat in lats:

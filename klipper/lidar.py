@@ -209,6 +209,7 @@ import select
 import socket
 import sys
 import time
+import zlib
 
 try:
     from . import lidar_checks
@@ -2394,6 +2395,19 @@ def _default_dirs(config):
     return "/usr/data/printer_data/lidar", "/usr/data/printer_data/gcodes"
 
 
+def module_fingerprint(info):
+    """"serial/crc32" of the module's serial number and its calibration
+    (get_module_info: sn as the driver sends it, cal), None without them.
+    Another module, or the same one recalibrated, gives another value."""
+    if not isinstance(info, dict):
+        return None
+    sn, cal = info.get("sn"), info.get("cal")
+    if not sn or not isinstance(cal, dict) or not cal:
+        return None
+    blob = json.dumps(cal, sort_keys=True).encode()
+    return "%s/%08x" % (sn, zlib.crc32(blob) & 0xffffffff)
+
+
 class Lidar:
     def __init__(self, config):
         self.printer = config.get_printer()
@@ -2565,6 +2579,44 @@ class Lidar:
             for attr, var in self.OFFSET_VARS:
                 setattr(self, attr, float(saved[var]))
             self.offset_source = "saved by LIDAR_OFFSET_CALIBRATE"
+
+    def _module_check(self, info):
+        """The module against the one the offsets were measured with
+        (lidar_module, saved by LIDAR_OFFSET_CALIBRATE; the first module
+        seen is saved): None when the same or unknown, else a warning."""
+        fp = module_fingerprint(info)
+        if fp is None:
+            return None
+        old = self._saved().get("lidar_module")
+        if not old:
+            self._module_save(fp)
+            return None
+        old = str(old)
+        if old == fp:
+            return None
+        if old.split("/")[0] != fp.split("/")[0]:
+            what = "another LiDAR module is connected"
+        else:
+            what = "the LiDAR module's own calibration has changed"
+        return ("%s since the offsets were measured: run"
+                " LIDAR_OFFSET_CALIBRATE, then LIDAR_TIMING and"
+                " LIDAR_GRID_CALIBRATE (the warning stays until the offset"
+                " calibration saves the new module)" % (what,))
+
+    def _module_save(self, fp):
+        if fp:
+            self.gcode.run_script_from_command(
+                'SAVE_VARIABLE VARIABLE=lidar_module VALUE="%r"' % (fp,))
+
+    def _module_save_current(self):
+        """After a saved offset calibration: this module is the one."""
+        try:
+            info = self._driver_msg({"control": "get_module_info"}, 5.0)
+        except Exception as e:     # best effort: the offsets are saved
+            logging.info("LiDAR: module not recorded (%s)", e)
+            return
+        if isinstance(info, dict) and info.get("code") == 0:
+            self._module_save(module_fingerprint(info))
 
     def _keyed(self, cmd, fn):
         """Every command invocation is a job of its own outside prints (the
@@ -2748,16 +2800,32 @@ class Lidar:
             return {"control": "get_point_cloud", "prefetch": 1}
         return {"control": "get_point_cloud"}
 
-    def _frame_time(self, raw, t):
+    def _frame_time(self, raw, t, ref="t"):
         """When a frame arrived from the LiDAR: the direct driver's own time
-        stamp (the reactor's clock), else when its reply arrived here."""
-        i = raw.find(b'"t": ', 0, 120)
-        if i >= 0:
-            try:
-                return float(raw[i + 5:raw.index(b",", i)])
-            except ValueError:
-                pass
+        stamp (the reactor's clock), else when its reply arrived here. ref
+        "t0": when the reply's first bytes arrived (lidar-direct.py since
+        0.7.0; the module starts sending when the frame is done and takes
+        ~6 bytes per point, so the end of the reply depends on the point
+        count), "t" when that is missing."""
+        for key in (b'"t0": ', b'"t": ') if ref == "t0" else (b'"t": ',):
+            i = raw.find(key, 0, 160)
+            if i >= 0:
+                try:
+                    return float(raw[i + len(key):raw.index(b",", i)])
+                except ValueError:
+                    pass
         return t
+
+    def _timing_ref(self, level):
+        """The time stamp the saved LIDAR_TIMING window of this level counts
+        from: "t0" (saved with a fifth element "t0") or "t"."""
+        saved = self._saved()
+        t = ((saved.get("lidar_timing") or {}).get(self._driver(), {})
+             .get(str(level)))
+        if t and lidar_checks.valid_timing(t) and len(t) > 4 and \
+                t[4] == "t0":
+            return "t0"
+        return "t"
 
     def _driver(self):
         """Which driver serves the socket (variables.cfg lidar_driver):
@@ -2789,10 +2857,13 @@ class Lidar:
         return (self.frame_period, self.frame_latency - self.frame_spread,
                 self.frame_latency + self.frame_spread, "config")
 
+    OVER_TEMP_EVERY = 600.0    # s between over-temperature warnings
+
     def _laser(self, on):
         if on:
             self._call({"control": "set_laser_open"})
-            self._call({"control": "open_flow"})
+            r = self._call({"control": "open_flow"})
+            self._over_temp_warn((r or {}).get("result") or {})
             self._call({"control": "set_point_cloud_level", "level": 0})
         else:
             for c in ("close_flow", "set_laser_close"):
@@ -2800,6 +2871,26 @@ class Lidar:
                     self._call({"control": c})
                 except self.printer.command_error:
                     pass
+
+    def _over_temp_warn(self, res):
+        """open_flow answered over_temp (module firmware: stream on replies
+        2 at >= 75 C and streams anyway): a console line, at most every
+        OVER_TEMP_EVERY seconds."""
+        if not isinstance(res, dict) or not res.get("over_temp"):
+            return
+        now = self.reactor.monotonic()
+        last = getattr(self, "_over_temp_said", None)
+        if last is not None and now - last < self.OVER_TEMP_EVERY:
+            return
+        self._over_temp_said = now
+        msg = ("LiDAR: the module is at %s C, at or over its own 75 C limit"
+               " (it still measures; let the chamber cool or keep the"
+               " toolhead away from the hot bed between scans)" % (
+                   res.get("temp", "?"),))
+        logging.warning(msg)
+        say = getattr(self.gcode, "respond_info", None)
+        if say is not None:
+            say(msg)
 
     # ------------------------------------------------------- helper service
     def _svc_close(self):
@@ -3245,6 +3336,9 @@ class Lidar:
             logging.exception("LIDAR_PREFLIGHT: console")
         if not ok:
             self._notify("LiDAR pre-flight FAILED: %s" % (reason,), "warn")
+        if res.get("module_changed"):
+            self._notify("LiDAR: module changed since the offset"
+                         " calibration, run LIDAR_OFFSET_CALIBRATE", "warn")
         rec = {"date": time.strftime("%Y-%m-%d %H:%M:%S"), "ok": ok,
                "reason": "" if ok else reason, "temp": res["temp"],
                "coverage": None if res["coverage"] is None
@@ -3348,9 +3442,18 @@ class Lidar:
             return "module temperature unknown (%r)" % (temp,)
         res["temp"] = float(temp)
         lo, hi = self.PREFLIGHT_TEMP
+        limit = info.get("over_temp_c")
+        if isinstance(limit, (int, float)) and not isinstance(limit, bool):
+            # the module's own limit (lidar-direct.py 0.7.0: 75 C)
+            hi = min(hi, float(limit))
         if not lo <= temp <= hi:
             return "module temperature %.1fC outside %.0f-%.0fC" % (
                 temp, lo, hi)
+        warn = self._module_check(info)
+        if warn:
+            # a warning, not a failure: the scans still work
+            res["module_changed"] = True
+            gcmd.respond_info("LiDAR pre-flight: " + warn)
         toolhead = self.printer.lookup_object("toolhead")
         st = toolhead.get_status(self.reactor.monotonic())
         if "xyz" not in st.get("homed_axes", ""):
@@ -4341,6 +4444,7 @@ class Lidar:
         except Exception:
             info = {}
         if info.get("code") == 0:
+            warn = self._module_check(info)
             try:     # the driver sends the 12 serial bytes as hex
                 sn = bytes.fromhex(info.get("sn", "")).rstrip(b"\0").decode()
             except (ValueError, UnicodeDecodeError):
@@ -4350,6 +4454,24 @@ class Lidar:
                 "LiDAR module: firmware %s, serial %s, %.1f C, stream mode"
                 " %s" % (info.get("version"), info.get("sn"),
                          info.get("temp"), info.get("stream_mode")))
+            limit = info.get("over_temp_c")
+            if "laser_on" in info:
+                # lidar-direct.py 0.7.0: the module's own state (0x55 01)
+                gcmd.respond_info(
+                    "LiDAR module state: status %s, laser %s, fill light %s,"
+                    " over-temperature limit %s C" % (
+                        info.get("status"),
+                        "on" if info.get("laser_on") else "off",
+                        "on" if info.get("light_on") else "off", limit))
+            temp = info.get("temp")
+            if isinstance(limit, (int, float)) and \
+                    isinstance(temp, (int, float)) and temp >= limit - 5.0:
+                gcmd.respond_info(
+                    "LiDAR: the module is at %.1f C, %s its own %.0f C limit"
+                    " (it still measures above it)" % (
+                        temp, "over" if temp >= limit else "near", limit))
+            if warn:
+                gcmd.respond_info("LiDAR: " + warn)
             t = info.get("timings")
             if t:
                 gcmd.respond_info(
@@ -4576,6 +4698,7 @@ class Lidar:
         mcu = self.printer.lookup_object("mcu")
         level = self.scan_level if level is None else level
         period, lo, hi, src = self._timing(level)
+        ref = self._timing_ref(level)
         margin, settle = self.dwell_margin, self.dwell_settle
         if path is None and not step > 0:
             raise self.printer.command_error(
@@ -4660,7 +4783,7 @@ class Lidar:
                     raw, t = self._recv(5.0)
                     in_flight = False
                     arrival = mcu.estimated_print_time(
-                        self._frame_time(raw, t))
+                        self._frame_time(raw, t, ref))
                     done = (len(windows) == len(ys) and
                             arrival - hi > windows[-1][1])
                     if not done:
@@ -4825,10 +4948,11 @@ class Lidar:
             t -= dt
         return None
 
-    def _timing_frames(self, mcu, feed, end):
+    def _timing_frames(self, mcu, feed, end, ref="t"):
         """Stream frames while feed() queues the moves, until one
         arrives 0.3s after end[0] (the last move's end, once queued).
-        Returns [(print time, median distance um or None)]."""
+        Returns [(print time, median distance um or None)]; the time is
+        _frame_time's for ref."""
         frames = []
         frame_msg = self._frame_msg()
         in_flight = False
@@ -4838,7 +4962,7 @@ class Lidar:
             while True:
                 raw, t = self._recv(5.0)
                 in_flight = False
-                pt = mcu.estimated_print_time(self._frame_time(raw, t))
+                pt = mcu.estimated_print_time(self._frame_time(raw, t, ref))
                 # (not get_last_move_time() here: on an idle toolhead it
                 # keeps moving ahead, and this would never end)
                 last = bool(end) and pt > end[0] + 0.3
@@ -4866,9 +4990,13 @@ class Lidar:
 
     def _timing_run(self, toolhead, mcu, trapq, z0, dz, speed, cycles,
                     debug=None):
-        rest = [self._median_dist(
-            self._call_raw({"control": "get_point_cloud"})[0])
-            for i in range(4)]
+        """(frame period, latencies, ref): ref "t0" when the driver time
+        stamps the reply's first bytes too (the latencies count from
+        those), else "t"."""
+        raws = [self._call_raw({"control": "get_point_cloud"})[0]
+                for i in range(4)]
+        ref = "t0" if any(b'"t0": ' in r[:160] for r in raws) else "t"
+        rest = [self._median_dist(r) for r in raws]
         rest = [r for r in rest if r is not None]
         if len(rest) < 3:
             raise self.printer.command_error(
@@ -4898,7 +5026,7 @@ class Lidar:
                 if not todo:
                     end.append(toolhead.get_last_move_time())
 
-        frames = self._timing_frames(mcu, feed, end)
+        frames = self._timing_frames(mcu, feed, end, ref)
         toolhead.wait_moves()
         periods = [b[0] - a[0] for a, b in zip(frames, frames[1:])]
         lats = []
@@ -4917,7 +5045,7 @@ class Lidar:
         if len(lats) < 4:
             raise self.printer.command_error(
                 "LIDAR_TIMING: only %d frames on the ramps" % (len(lats),))
-        return median(periods), lats
+        return median(periods), lats, ref
 
     desc_LIDAR_TIMING = ("Measure the LiDAR frame period and latency of the"
                          " current driver (slow Z moves over a flat plate)")
@@ -4948,21 +5076,26 @@ class Lidar:
                 self._call({"control": "set_point_cloud_level",
                             "level": level})
                 dbg = [] if gcmd.get_int("DEBUG", 0) else None
-                p, lats = self._timing_run(toolhead, mcu, trapq, z0,
-                                           dz, speed, cycles, dbg)
+                p, lats, ref = self._timing_run(toolhead, mcu, trapq, z0,
+                                                dz, speed, cycles, dbg)
                 if dbg is not None:
                     with open("/tmp/lidar_timing_%d.txt" % (level,), "w") as f:
                         for row in dbg:
                             f.write("%r\n" % (row,))
                 # the frame's window: earliest .. latest measured capture
-                # time before the arrival (a frame is not a snapshot)
+                # time before the arrival (a frame is not a snapshot);
+                # "t0": counted from the reply's first bytes, which don't
+                # wait for the points to be sent
                 res[str(level)] = [round(p, 4), round(median(lats), 4),
-                                   round(min(lats), 4), round(max(lats), 4)]
+                                   round(min(lats), 4), round(max(lats), 4)] \
+                    + (["t0"] if ref == "t0" else [])
                 gcmd.respond_info(
                     "LiDAR timing (%s, level %d): frame every %.1f ms,"
-                    " covering %.0f..%.0f ms before it arrives (median %.0f,"
+                    " covering %.0f..%.0f ms before %s (median %.0f,"
                     " %d frames)" % (driver, level, p * 1000.0,
                                      max(lats) * 1000.0, min(lats) * 1000.0,
+                                     "its reply starts" if ref == "t0"
+                                     else "it arrives",
                                      median(lats) * 1000.0, len(lats)))
         finally:
             try:
@@ -6001,6 +6134,7 @@ class Lidar:
         mcu = self.printer.lookup_object("mcu")
         trapq = self._toolhead_trapq()
         period, lo, hi, src = self._timing(self.scan_level)
+        ref = self._timing_ref(self.scan_level)
         lag = self.moving_lag
         xo, yo = self._xo(z), self._yo(z)
         hold = period + (hi - lo) + 2 * self.dwell_margin + \
@@ -6094,7 +6228,7 @@ class Lidar:
                 raw, t = self._recv(5.0)
                 in_flight[0] = False
                 arrival = mcu.estimated_print_time(
-                    self._frame_time(raw, t))
+                    self._frame_time(raw, t, ref))
                 last = bool(end) and arrival - hi > end[0]
                 if not last:
                     self._send(frame_msg)
@@ -8638,6 +8772,7 @@ class Lidar:
             self.gcode.run_script_from_command(
                 "SAVE_VARIABLE VARIABLE=%s VALUE=%.4f" % (var, v))
         self.offset_source = "saved by LIDAR_OFFSET_CALIBRATE"
+        self._module_save_current()
         gcmd.respond_info("LiDAR offset saved: X%.2f Y%.2f at Z%.1f, per mm"
                           " Z X%+.3f Y%+.3f" % (new[0], new[1],
                                                 self.offset_z, new[2], new[3]))
@@ -8766,6 +8901,7 @@ class Lidar:
             self.gcode.run_script_from_command(
                 "SAVE_VARIABLE VARIABLE=%s VALUE=%.4f" % (var, v))
         self.offset_source = "saved by LIDAR_OFFSET_CALIBRATE (camera)"
+        self._module_save_current()
         gcmd.respond_info("LiDAR offset saved: X%.2f Y%.2f at Z%.1f, per mm"
                           " Z X%+.3f Y%+.3f (%s)" % (
                               new[0], new[1], self.offset_z, new[2], new[3],
