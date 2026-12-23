@@ -5,6 +5,7 @@ import json
 import os
 import shutil
 import socketserver
+import subprocess
 import sys
 import tempfile
 import threading
@@ -272,6 +273,72 @@ class TrimTests(unittest.TestCase):
         os.utime(p, (1, 1))
         self.assertEqual(svc_mod.trim_dir(d, 10), 0)
         self.assertTrue(os.path.exists(p))
+
+
+class StartScriptTests(unittest.TestCase):
+    """k1max/lidar-start.sh finds the local service in the config folder's
+    *.cfg and in freethebeam/*.cfg (install.sh writes [lidar] there), and
+    the helper computer's IP in k1max/helper-ip or freethebeam/helper-ip."""
+    SCRIPT = os.path.join(HERE, "..", "..", "k1max", "lidar-start.sh")
+
+    def setUp(self):
+        self.d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.d, True)
+
+    def put(self, rel, text):
+        p = os.path.join(self.d, rel)
+        os.makedirs(os.path.dirname(p), exist_ok=True)
+        with open(p, "w") as f:
+            f.write(text)
+
+    def sh(self, call, env=None):
+        e = dict(os.environ, LIDAR_START_LIB="1")
+        e.pop("LIDAR_HELPER", None)
+        e.update(env or {})
+        r = subprocess.run(["sh", "-c", '. "$1"; ' + call, "sh",
+                            self.SCRIPT], stdout=subprocess.PIPE,
+                           stderr=subprocess.PIPE, universal_newlines=True,
+                           env=e, cwd=self.d, timeout=30)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        return r.stdout.strip()
+
+    def test_local_service_in_freethebeam(self):
+        cfg = os.path.join(self.d, "config")
+        self.put("config/printer.cfg",
+                 "[include freethebeam/freethebeam.cfg]\n")
+        self.put("config/freethebeam/lidar.cfg",
+                 "[lidar]\nx_offset: -36\n# the analysis service\n"
+                 "service: 127.0.0.1:7131\nservice_local: True\n\n"
+                 "[exclude_object]\n")
+        self.assertEqual(self.sh('local_service "%s"' % cfg),
+                         "127.0.0.1:7131")
+
+    def test_local_service_top_level_and_none(self):
+        cfg = os.path.join(self.d, "config")
+        self.put("config/printer.cfg", "[printer]\n")
+        self.assertEqual(self.sh('local_service "%s"' % cfg), "")
+        # a remote service is not local
+        self.put("config/lidar.cfg", "[lidar]\nservice: 192.168.1.34:7131\n")
+        self.assertEqual(self.sh('local_service "%s"' % cfg), "")
+        self.put("config/lidar.cfg", "[lidar]\nservice: 127.0.0.1:7131\n"
+                 "service_local: True\n")
+        self.assertEqual(self.sh('local_service "%s"' % cfg),
+                         "127.0.0.1:7131")
+        # no config folder at all: nothing, no error
+        self.assertEqual(self.sh('local_service "%s/gone"' % self.d), "")
+
+    def test_helper_ip_fallbacks(self):
+        k1 = os.path.join(self.d, "k1max")
+        cfg = os.path.join(self.d, "config")
+        os.makedirs(k1)
+        call = 'helper_ip "%s" "%s"' % (k1, cfg)
+        self.assertEqual(self.sh(call), "")
+        self.put("config/freethebeam/helper-ip", "192.168.1.34\n")
+        self.assertEqual(self.sh(call), "192.168.1.34")
+        self.put("k1max/helper-ip", "192.168.1.50\n")
+        self.assertEqual(self.sh(call), "192.168.1.50")
+        self.assertEqual(self.sh(call, {"LIDAR_HELPER": "192.168.1.60"}),
+                         "192.168.1.60")
 
 
 if __name__ == "__main__":
