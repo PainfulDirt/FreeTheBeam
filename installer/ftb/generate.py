@@ -4,19 +4,20 @@ functions of the machine (Env) and the answers (ask.collect()).
 printer.cfg gets one line, INCLUDE; freethebeam.cfg includes the others in
 order and user.cfg last, so a [lidar] option there overrides the generated
 one. Sections the user's own config already has are never generated again
-(their macros win); only files outside freethebeam/ count as the user's."""
+(their macros win); only files outside freethebeam/ count as the user's.
+No date or time in any of them: the same machine and answers give the same
+text (install.json keeps the date)."""
 import hashlib
 import os
 import re
-import time
 
-from . import klipcfg
+from . import detect, klipcfg
 
 INCLUDE = "[include freethebeam/freethebeam.cfg]"
 MR_INCLUDE = "[include freethebeam/moonraker.conf]"
 ORIGIN = "https://github.com/PainfulDirt/FreeTheBeam.git"
 
-HEAD = ("# FreeTheBeam: written by sh install.sh (%s). `sh install.sh upgrade`\n"
+HEAD = ("# FreeTheBeam: written by sh install.sh. `sh install.sh upgrade`\n"
         "# writes it again; put your own changes in user.cfg (a later\n"
         "# [lidar] there overrides single options).\n")
 
@@ -78,19 +79,9 @@ def _pair(p):
     return "%g, %g" % tuple(p)
 
 
-def _own(env, path):
-    """path (a real path, as Config has it) is one of the installer's own
-    files."""
-    d = env.path(env.ftb_dir)
-    return d is not None and os.path.abspath(path).startswith(
-        os.path.abspath(d) + os.sep)
-
-
-def user_files(env, section):
-    """The files outside freethebeam/ that have [section]."""
-    if env.config is None:
-        return []
-    return [f for f in env.config.defined_in(section) if not _own(env, f)]
+# the files outside freethebeam/ that have [section] (detect.py has the
+# rule: ask.py decides from the user's files too)
+user_files = detect.user_files
 
 
 def _rel(env, path):
@@ -112,13 +103,39 @@ def _chunk(text, name):
     return None
 
 
-def lidar_cfg(env, a, repo):
-    out = [HEAD % (time.strftime("%Y-%m-%d"),), "",
-           "# where the laser looks and how it is mounted (%s; measured"
-           " offsets from" % (a["printer"],),
-           "# LIDAR_OFFSET_CALIBRATION, saved in variables.cfg, override"
-           " these)",
-           "[lidar]",
+def _files(env, files):
+    return ", ".join(_rel(env, f) for f in files)
+
+
+def _commands(gcode):
+    """The commands (first words, upper case) of a macro's gcode lines,
+    Jinja tags left out."""
+    out = set()
+    for ln in (gcode or "").splitlines():
+        w = re.sub(r"\{%.*?%\}|\{#.*?#\}", " ", ln).split()
+        if w:
+            out.add(w[0].upper())
+    return out
+
+
+def _todo(env, manual):
+    """manual without the lines whose command the user's macro of that name
+    (in the user's files) has already."""
+    cfg = detect.user_config(env)
+    have = {}
+    out = []
+    for macro, line, where in manual:
+        if macro not in have:
+            have[macro] = _commands(cfg.get("gcode_macro " + macro, "gcode")
+                                    if cfg is not None else None)
+        if line.split()[0].upper() not in have[macro]:
+            out.append((macro, line, where))
+    return out
+
+
+def _lidar_section(a):
+    """The [lidar] section's lines, from its header on."""
+    out = ["[lidar]",
            "x_offset: " + _g(a["x_offset"]),
            "y_offset: " + _g(a["y_offset"]),
            "x_dir: %d" % (a["x_dir"],)]
@@ -145,7 +162,23 @@ def lidar_cfg(env, a, repo):
         out += ["touch_gcode: " + a["touch_gcode"],
                 "touch_result: " + a["touch_result"]]
     out += ["# dwell scans locked to the frames (LIDAR_TIMING measures the"
-            " frame window)", "dwell_settle: 0.03", "dwell_margin: 0.01", ""]
+            " frame window)", "dwell_settle: 0.03", "dwell_margin: 0.01"]
+    return out
+
+
+def _lidar_options(a):
+    """The options the generated [lidar] sets, in order."""
+    return [ln.split(":", 1)[0].strip() for ln in _lidar_section(a)[1:]
+            if ln and not ln.startswith("#")]
+
+
+def lidar_cfg(env, a, repo):
+    out = [HEAD, "",
+           "# where the laser looks and how it is mounted (%s; measured"
+           " offsets from" % (a["printer"],),
+           "# LIDAR_OFFSET_CALIBRATION, saved in variables.cfg, override"
+           " these)"]
+    out += _lidar_section(a) + [""]
     if env.target == "k1":
         k1 = _read(os.path.join(repo, "k1max", "lidar-k1max.cfg"))
         out += ["# K1: starts the driver (k1max/lidar-start.sh; LIDAR_DRIVER"
@@ -181,7 +214,7 @@ def macros_cfg(env, example_text):
     """klipper/lidar.example.cfg without the sections the user's config has
     and, without virtual pins, without the [output_pin] switches.
     (text, [(section, why)])."""
-    out = [HEAD % (time.strftime("%Y-%m-%d"),),
+    out = [HEAD,
            "# The macros of klipper/lidar.example.cfg (commands, switches,"
            " print hooks).", ""]
     skipped = []
@@ -190,8 +223,7 @@ def macros_cfg(env, example_text):
             continue
         mine = user_files(env, name)
         if mine:
-            skipped.append((name, "you have it in %s" % (
-                ", ".join(_rel(env, f) for f in mine),)))
+            skipped.append((name, "you have it in %s" % (_files(env, mine),)))
             continue
         if name.lower().startswith("output_pin ") and \
                 "virtual_pin:" in chunk and not env.virtual_pins:
@@ -200,6 +232,26 @@ def macros_cfg(env, example_text):
             continue
         out.append(chunk)
     return "".join(s if s.endswith("\n") else s + "\n" for s in out), skipped
+
+
+def _sha(chunk):
+    return hashlib.sha256(chunk.encode()).hexdigest()[:16]
+
+
+def mesh_hook_sha(env):
+    """The sha256 (16 hex digits) of Simple AF's _START_PRINT_BED_MESH as
+    start_end.cfg has it now: the value in the header of hooks.cfg's copy
+    (install.json keeps it as notes["saf_mesh_sha"], so a check can tell
+    that Simple AF changed it). None when there is none (not a K1, no such
+    file or macro)."""
+    if env.target != "k1" or env.config_dir is None:
+        return None
+    try:
+        text = _read(env.path(env.config_dir + "/" + SAF_FILE))
+    except OSError:
+        return None
+    chunk = _chunk(text, "gcode_macro " + MESH_MACRO)
+    return None if chunk is None else _sha(chunk)
 
 
 def _mesh_hook(env):
@@ -226,7 +278,7 @@ def _mesh_hook(env):
     i = hits[0]
     lines[i] = re.sub(r"BED_MESH_CALIBRATE", "_LIDAR_START_PRINT_MESH",
                       lines[i], count=1)
-    sha = hashlib.sha256(chunk.encode()).hexdigest()[:16]
+    sha = _sha(chunk)
     head = ("# Simple AF's %s (%s, sha256 %s) with the LiDAR mesh in place\n"
             "# of the probe's: _LIDAR_START_PRINT_MESH meshes with the"
             " LiDAR while\n# LiDAR_Mesh is on, else runs the probe mesh"
@@ -239,16 +291,15 @@ def hooks_cfg(env):
     user hasn't defined; everything else is listed to add by hand."""
     manual = []
     if env.target != "k1":
-        return "", [(m, line, where) for m, line, where in HOST_HOOKS]
-    out = [HEAD % (time.strftime("%Y-%m-%d"),),
+        return "", _todo(env, list(HOST_HOOKS))
+    out = [HEAD,
            "# Simple AF's print hooks, calling the LiDAR's. Only the hooks"
            " your config", "# didn't have; the others are in"
            " next-steps.txt.", ""]
     for macro, lines, why in SAF_HOOKS:
         mine = user_files(env, "gcode_macro " + macro)
         if mine:
-            where = ", ".join(_rel(env, f) for f in mine)
-            manual += [(macro, line, where) for line in lines]
+            manual += [(macro, line, _files(env, mine)) for line in lines]
             continue
         out += ["# " + why, "[gcode_macro %s]" % (macro,), "gcode:"]
         out += ["    " + line for line in lines]
@@ -259,17 +310,23 @@ def hooks_cfg(env):
                     'variable_line_purge: "_LINE_PURGE"', ""]
     chunk, why = _mesh_hook(env)
     if chunk is None:
-        where = ", ".join(_rel(env, f) for f in user_files(
-            env, "gcode_macro " + MESH_MACRO)) or "Simple AF's start_end.cfg"
+        where = _files(env, user_files(env, "gcode_macro " + MESH_MACRO)) \
+            or "Simple AF's start_end.cfg"
         manual.append((MESH_MACRO, "_LIDAR_START_PRINT_MESH <its"
                        " parameters> in place of BED_MESH_CALIBRATE", where))
     else:
         out.append(chunk.rstrip("\n") + "\n")
-    return "\n".join(out), manual
+    return "\n".join(out), _todo(env, manual)
+
+
+def _mesh_copied(env, a):
+    """hooks.cfg has the copy of Simple AF's _START_PRINT_BED_MESH."""
+    return env.target == "k1" and bool(a.get("hooks")) and \
+        _mesh_hook(env)[0] is not None
 
 
 def main_cfg(names):
-    out = [HEAD % (time.strftime("%Y-%m-%d"),)]
+    out = [HEAD]
     out += ["[include %s]" % (n,) for n in names]
     return "\n".join(out) + "\n"
 
@@ -287,7 +344,7 @@ def moonraker_conf(env, a, repo):
         svc += " lidar-direct" + (" lidar-helper" if a["helper"] ==
                                   "same_host" else "")
     return "\n".join([
-        (HEAD % (time.strftime("%Y-%m-%d"),)).replace(
+        HEAD.replace(
             "put your own changes in user.cfg (a later\n# [lidar] there"
             " overrides single options).", "put your own [update_manager]"
             " changes in moonraker.conf."),
@@ -300,18 +357,70 @@ def moonraker_conf(env, a, repo):
         ""])
 
 
+def _users_lidar(env, a):
+    """Lines about the user's own [lidar] (a manual install), [] without
+    one."""
+    mine = user_files(env, "lidar")
+    if not mine:
+        return []
+    theirs = list(detect.user_config(env).section("lidar"))
+    gen = _lidar_options(a)
+    both = [k for k in theirs if k in gen]
+    only = [k for k in theirs if k not in gen]
+    out = ["   your [lidar] in %s is still read before freethebeam/lidar.cfg"
+           " (whose values win):" % (_files(env, mine),),
+           "   options set in both: %s; remove your section when you're"
+           " happy" % (", ".join(both) or "none",)]
+    if only:
+        out.append("   only in yours (copy them into freethebeam/user.cfg"
+                   " before you remove it): " + ", ".join(only))
+    return out
+
+
+def _soak_note(env, a):
+    """K1: Simple AF homes Z before the bed heats, and nothing homes it
+    again after _LIDAR_SOAK."""
+    if env.target != "k1":
+        return []
+    macro = "_SAF_START_PRINT_BEFORE_BED_MESH"
+    mine = user_files(env, "gcode_macro " + macro)
+    head = ("   LiDAR_Soak: Simple AF homes Z before the bed heats: to home"
+            " again after the soak, ")
+    if a.get("hooks") and not mine:
+        return [head + "copy [gcode_macro %s] from hooks.cfg into user.cfg"
+                " and add your hot Z home (e.g. G28 Z) after _LIDAR_SOAK"
+                " (user.cfg is included last, so its macro wins)" % (macro,)]
+    return [head + "add your hot Z home (e.g. G28 Z) after _LIDAR_SOAK in"
+            " your [gcode_macro %s]%s" % (
+                macro, " (%s)" % (_files(env, mine),) if mine else "")]
+
+
 def next_steps(env, a, manual, skipped):
-    out = ["FreeTheBeam: what is left to do (sh install.sh, %s)" % (
-        time.strftime("%Y-%m-%d %H:%M"),), ""]
+    out = ["FreeTheBeam: what is left to do (written by sh install.sh)", ""]
     n = 1
+    theirs = _users_lidar(env, a)
+    if theirs:
+        out.append("%d. Your own [lidar] (a manual install):" % (n,))
+        out += theirs + [""]
+        n += 1
     if manual:
+        # a host: each line says where it goes in your macro; Simple AF:
+        # the lines of a hook go together, the header names its file
+        host = env.target != "k1"
         out.append("%d. Add these lines to your macros:" % (n,))
         last = None
         for macro, line, where in manual:
             if macro != last:
-                out.append("   [gcode_macro %s] (%s):" % (macro, where))
+                if host:
+                    mine = user_files(env, "gcode_macro " + macro)
+                    out.append("   [gcode_macro %s]%s:" % (
+                        macro, " (%s)" % (_files(env, mine),) if mine
+                        else ""))
+                else:
+                    out.append("   [gcode_macro %s] (%s):" % (macro, where))
                 last = macro
-            out.append("       " + line)
+            out.append("       %s    # %s" % (line, where) if host
+                       else "       " + line)
         out.append("")
         n += 1
     out += [
@@ -356,23 +465,32 @@ def next_steps(env, a, manual, skipped):
                 "     SAVE_VARIABLE VARIABLE=sw_lidar_mesh VALUE=1",
                 "   (sw_first_layer_check, sw_first_layer_learn,"
                 " sw_lidar_soak, sw_plate_check, sw_purge_check)"]
+    out += _soak_note(env, a)
     out.append("")
     if skipped:
         n += 1
         out.append("%d. Not in macros.cfg:" % (n,))
         out += ["   [%s]: %s" % (s, why) for s, why in skipped]
         out.append("")
-    if a.get("warnings"):
+    notes = list(a.get("warnings") or [])
+    if _mesh_copied(env, a):
+        notes.append("after a Simple AF update run sh install.sh upgrade"
+                     " (hooks.cfg copies Simple AF's %s)" % (MESH_MACRO,))
+    if notes:
         n += 1
         out.append("%d. Notes:" % (n,))
-        out += ["   - " + w for w in a["warnings"]]
+        out += ["   - " + w for w in notes]
         out.append("")
     out.append("Guide: docs/install.md, commands: docs/commands.md")
     return "\n".join(out) + "\n"
 
 
 def files(env, a, repo):
-    """({name in freethebeam/: text}, {"manual": [...], "skipped": [...]})."""
+    """({name in freethebeam/: text}, notes): notes["manual"] the hook lines
+    still to add by hand [(macro, line, where)], notes["skipped"] the
+    sections left out of macros.cfg [(section, why)], notes["saf_mesh_sha"]
+    mesh_hook_sha() when hooks.cfg copies Simple AF's _START_PRINT_BED_MESH
+    (else None)."""
     with open(os.path.join(repo, "klipper", "lidar.example.cfg")) as f:
         example = f.read()
     texts = {"lidar.cfg": lidar_cfg(env, a, repo)}
@@ -387,11 +505,15 @@ def files(env, a, repo):
                   for line in lines]
         manual.append((MESH_MACRO, "_LIDAR_START_PRINT_MESH <its parameters>"
                        " in place of BED_MESH_CALIBRATE", SAF_FILE))
+        manual = _todo(env, manual)
     else:
         manual = hooks_cfg(env)[1]
     names.append("user.cfg")
     texts["freethebeam.cfg"] = main_cfg(names)
-    if a.get("update_manager") and os.path.isdir(os.path.join(repo, ".git")):
+    # (.git is a file in a git worktree or submodule)
+    if a.get("update_manager") and os.path.exists(os.path.join(repo, ".git")):
         texts["moonraker.conf"] = moonraker_conf(env, a, repo)
     texts["next-steps.txt"] = next_steps(env, a, manual, skipped)
-    return texts, {"manual": manual, "skipped": skipped}
+    sha = mesh_hook_sha(env) if _mesh_copied(env, a) else None
+    return texts, {"manual": manual, "skipped": skipped,
+                   "saf_mesh_sha": sha}

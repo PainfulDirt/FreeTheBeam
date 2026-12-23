@@ -1,10 +1,13 @@
 """installer/ftb/generate.py: the files the installer writes into
 <config>/freethebeam/. They must parse like Klipper reads them, the [lidar]
 section must load into lidar.py, and the Simple AF hooks must render."""
+import json
 import os
+import re
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.abspath(os.path.join(HERE, "..", ".."))
@@ -39,6 +42,18 @@ def machine(kind, extra=None, **given):
         env = detect.detect(root, home="/home/pi")
     a = ask.collect(env, ask.Asker(given, interactive=False, out=quiet))
     return env, a
+
+
+def again(env, a):
+    """The upgrade: detect the machine again and collect with the saved
+    answers (install.json: JSON, so tuples come back as lists)."""
+    saved = json.loads(json.dumps(a))
+    if env.target == "k1":
+        env = detect.detect(env.root)
+    else:
+        env = detect.detect(env.root, home="/home/pi")
+    return env, ask.collect(env, ask.Asker(saved, interactive=False,
+                                           out=quiet))
 
 
 def write_all(env, texts):
@@ -296,6 +311,208 @@ class NextSteps(unittest.TestCase):
         self.assertIn("_LIDAR_PREFLIGHT {rawparams}", t)
         self.assertIn("_LIDAR_START_PRINT_MESH", t)
         self.assertIn("SAVE_VARIABLE VARIABLE=sw_lidar_mesh VALUE=1", t)
+
+    def test_next_steps_host_where_per_line(self):
+        # each START_PRINT line says where it goes, not only the first
+        env, a = machine("pi")
+        t = generate.files(env, a, REPO)[0]["next-steps.txt"]
+        lines = t.splitlines()
+        for macro, line, where in generate.HOST_HOOKS:
+            want = "       %s    # %s" % (line, where)
+            self.assertIn(want, lines)
+        self.assertIn("   [gcode_macro START_PRINT]:", lines)
+        self.assertIn("   [gcode_macro CANCEL_PRINT] (mainsail.cfg):", lines)
+        self.assertNotIn("(first thing)", t)
+
+    def test_next_steps_k1_file_on_header(self):
+        env, a = machine("k1")
+        t = generate.files(env, a, REPO)[0]["next-steps.txt"]
+        lines = t.splitlines()
+        i = lines.index("   [gcode_macro _SAF_ON_CANCEL] (tuning.cfg):")
+        self.assertEqual(lines[i + 1], "       _LIDAR_PRINT_CANCEL")
+
+    def test_manual_lines_already_there_not_listed(self):
+        # a manually set-up K1: the hook's line is in the user's macro
+        env, a = machine("k1", {
+            "usr/data/printer_data/config/tuning.cfg": (
+                "[load_cell_probe]\nsensor_type: hx711\n\n"
+                "[bed_mesh]\nmesh_min: 5,5\nmesh_max: 300,300\n"
+                "zero_reference_position: 153, 173.3\n\n"
+                "[gcode_macro _SAF_ON_CANCEL]\ngcode:\n  M117 cancelled\n"
+                "  {% if true %}_lidar_print_cancel{% endif %}\n\n"
+                "[gcode_macro _SAF_START_PRINT_BEFORE_BED_MESH]\ngcode:\n"
+                "  _LIDAR_PREFLIGHT {rawparams}\n")})
+        texts, notes = generate.files(env, a, REPO)
+        self.assertEqual(notes["manual"], [
+            ("_SAF_START_PRINT_BEFORE_BED_MESH", "_LIDAR_SOAK",
+             "tuning.cfg")])
+        t = texts["next-steps.txt"]
+        self.assertNotIn("_SAF_ON_CANCEL]", t)
+        self.assertNotIn("       _LIDAR_PREFLIGHT", t)
+        self.assertIn("       _LIDAR_SOAK", t)
+        # without the hooks: all 9 lines (6 macros) are the user's already
+        hooks = "".join(
+            "[gcode_macro %s]\ngcode:\n%s\n" % (
+                m, "".join("  %s\n" % (ln,) for ln in lines))
+            for m, lines, why in generate.SAF_HOOKS)
+        env, a = machine("k1", {
+            "usr/data/printer_data/config/client.cfg": hooks,
+            "usr/data/printer_data/config/tuning.cfg": (
+                "[load_cell_probe]\nsensor_type: hx711\n")}, hooks=False)
+        texts, notes = generate.files(env, a, REPO)
+        self.assertEqual([m for m, line, w in notes["manual"]],
+                         ["_START_PRINT_BED_MESH"])
+
+    def test_host_lines_already_there_not_listed(self):
+        env, a = machine("pi", {
+            "home/pi/printer_data/config/printer.cfg":
+                fakeroot.PI_PRINTER_CFG +
+                "\n[gcode_macro START_PRINT]\ngcode:\n  _LIDAR_PRINT_START\n"
+                "  G28\n  {% if params.X %}\n  _LIDAR_PREFLIGHT {rawparams}"
+                "\n  {% endif %}\n",
+            "home/pi/printer_data/config/mainsail.cfg":
+                "[gcode_macro CANCEL_PRINT]\ngcode:\n"
+                "  _LIDAR_PRINT_CANCEL\n  CANCEL_PRINT_BASE\n"})
+        texts, notes = generate.files(env, a, REPO)
+        got = [(m, line.split()[0]) for m, line, w in notes["manual"]]
+        self.assertNotIn(("START_PRINT", "_LIDAR_PRINT_START"), got)
+        self.assertNotIn(("START_PRINT", "_LIDAR_PREFLIGHT"), got)
+        self.assertIn(("START_PRINT", "_LIDAR_SOAK"), got)
+        self.assertIn(("END_PRINT", "_LIDAR_PRINT_END"), got)
+        self.assertNotIn("CANCEL_PRINT", [m for m, line in got])
+        t = texts["next-steps.txt"]
+        self.assertNotIn("[gcode_macro CANCEL_PRINT]", t)
+        self.assertIn("   [gcode_macro START_PRINT] (printer.cfg):",
+                      t.splitlines())
+
+    def test_k1_soak_note(self):
+        # Simple AF homes Z before the bed heats: how to home after the soak
+        env, a = machine("k1")
+        t = generate.files(env, a, REPO)[0]["next-steps.txt"]
+        soak = [ln for ln in t.splitlines() if "_LIDAR_SOAK" in ln]
+        self.assertEqual(len(soak), 1, soak)
+        self.assertIn("LiDAR_Soak", soak[0])
+        self.assertIn("[gcode_macro _SAF_START_PRINT_BEFORE_BED_MESH]",
+                      soak[0])
+        self.assertIn("hooks.cfg into user.cfg", soak[0])
+        self.assertIn("G28 Z", soak[0])
+        # the user's own hook: the Z home goes into theirs
+        env, a = machine("k1", {
+            "usr/data/printer_data/config/client.cfg":
+                "[gcode_macro _SAF_START_PRINT_BEFORE_BED_MESH]\ngcode:\n"
+                "  _LIDAR_PREFLIGHT {rawparams}\n  _LIDAR_SOAK\n"})
+        t = generate.files(env, a, REPO)[0]["next-steps.txt"]
+        soak = [ln for ln in t.splitlines() if "LiDAR_Soak:" in ln]
+        self.assertEqual(len(soak), 1, soak)
+        self.assertNotIn("user.cfg", soak[0])
+        self.assertIn("client.cfg", soak[0])
+        # a host: the manual line says where the soak goes
+        env, a = machine("pi")
+        t = generate.files(env, a, REPO)[0]["next-steps.txt"]
+        self.assertNotIn("LiDAR_Soak:", t)
+
+    def test_users_lidar_named(self):
+        # a manual 0.x [lidar] is read before freethebeam/lidar.cfg
+        env, a = machine("k1", {
+            "usr/data/printer_data/config/client.cfg": (
+                "[gcode_macro PAUSE]\ngcode:\n\n"
+                "[lidar]\nx_offset: -35.5\nscan_z: 3.5\n"
+                "service: 192.168.1.34:7131\nmesh_min: 10, 10\n"
+                "mesh_max: 260, 255\ntwist_y: 150\ntouch: probe\n"
+                "captures: 5\n")})
+        t = generate.files(env, a, REPO)[0]["next-steps.txt"]
+        self.assertIn("your [lidar] in client.cfg is still read before"
+                      " freethebeam/lidar.cfg", t)
+        self.assertIn("options set in both: x_offset, scan_z, service,"
+                      " mesh_min, mesh_max, twist_y, touch; remove your"
+                      " section when you're happy", t)
+        self.assertIn("captures", t.split("options set in both")[1])
+        env, a = machine("k1")
+        t = generate.files(env, a, REPO)[0]["next-steps.txt"]
+        self.assertNotIn("your [lidar]", t)
+
+
+class Upgrade(unittest.TestCase):
+    def test_upgrade_same_texts(self):
+        # install, detect again, collect with the saved answers: the same
+        # files (the [bed_mesh] zero reference included)
+        for kind in ("pi", "k1"):
+            with self.subTest(kind):
+                env, a = machine(kind)
+                texts, notes = generate.files(env, a, REPO)
+                if kind == "pi":
+                    self.assertIn("[bed_mesh]\nzero_reference_position:"
+                                  " 117.5, 117.5", texts["lidar.cfg"])
+                write_all(env, texts)
+                env2, a2 = again(env, a)
+                texts2, notes2 = generate.files(env2, a2, REPO)
+                self.assertEqual(texts2, texts)
+                self.assertEqual(notes2, notes)
+
+    def test_upgrade_keeps_users_lidar_answers(self):
+        env, a = machine("k1", {
+            "usr/data/printer_data/config/client.cfg":
+                "[lidar]\nx_offset: -35.5\nservice: 192.168.1.34:7131\n"})
+        texts, notes = generate.files(env, a, REPO)
+        write_all(env, texts)
+        env2, a2 = again(env, a)
+        self.assertEqual(generate.files(env2, a2, REPO)[0], texts)
+
+    def test_no_timestamps(self):
+        env, a = machine("k1")
+        with mock.patch("time.strftime", return_value="2001-01-01 01:01"):
+            t1 = generate.files(env, a, REPO)[0]
+        with mock.patch("time.strftime", return_value="2002-02-02 02:02"):
+            t2 = generate.files(env, a, REPO)[0]
+        self.assertEqual(t1, t2)
+        for name, text in t1.items():
+            self.assertIsNone(re.search(r"\d{4}-\d\d-\d\d", text), name)
+
+
+class MeshHook(unittest.TestCase):
+    def test_mesh_hook_sha(self):
+        env, a = machine("k1")
+        texts, notes = generate.files(env, a, REPO)
+        sha = generate.mesh_hook_sha(env)
+        self.assertRegex(sha, r"^[0-9a-f]{16}$")
+        self.assertIn("sha256 %s)" % (sha,), texts["hooks.cfg"])
+        self.assertEqual(notes["saf_mesh_sha"], sha)
+        self.assertIn("after a Simple AF update run sh install.sh upgrade"
+                      " (hooks.cfg copies Simple AF's _START_PRINT_BED_MESH)",
+                      texts["next-steps.txt"])
+        # Simple AF changed its macro: another sha
+        p = env.path(env.config_dir + "/start_end.cfg")
+        with open(p, "a") as f:
+            f.write("  G1 Z5\n")
+        self.assertNotEqual(generate.mesh_hook_sha(env), sha)
+
+    def test_no_mesh_hook_no_sha(self):
+        env, a = machine("pi")
+        texts, notes = generate.files(env, a, REPO)
+        self.assertIsNone(generate.mesh_hook_sha(env))
+        self.assertIsNone(notes["saf_mesh_sha"])
+        self.assertNotIn("after a Simple AF update", texts["next-steps.txt"])
+        # the user's own mesh macro: nothing copied
+        env, a = machine("k1", {
+            "usr/data/printer_data/config/client.cfg":
+                "[gcode_macro _START_PRINT_BED_MESH]\ngcode:\n"
+                "  BED_MESH_CALIBRATE\n"})
+        texts, notes = generate.files(env, a, REPO)
+        self.assertIsNone(notes["saf_mesh_sha"])
+        self.assertNotIn("after a Simple AF update", texts["next-steps.txt"])
+
+
+class Checkout(unittest.TestCase):
+    def test_update_manager_in_a_worktree(self):
+        # a git worktree (or submodule) has a .git file, not a folder
+        repo = tempfile.mkdtemp()
+        for d in ("klipper", "k1max"):
+            os.symlink(os.path.join(REPO, d), os.path.join(repo, d))
+        with open(os.path.join(repo, ".git"), "w") as f:
+            f.write("gitdir: /somewhere/.git/worktrees/x\n")
+        env, a = machine("k1")
+        texts, notes = generate.files(env, a, repo)
+        self.assertIn("path: " + repo, texts["moonraker.conf"])
 
 
 if __name__ == "__main__":

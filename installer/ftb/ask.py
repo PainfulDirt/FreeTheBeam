@@ -2,6 +2,7 @@
 found; --yes takes the defaults, --answers FILE (JSON) gives answers by key
 (the keys are the ones collect() returns; install.json keeps them for
 `upgrade`)."""
+import os
 import re
 
 from . import detect, presets
@@ -131,13 +132,33 @@ def _check_host(v):
     return None if IP.match(v) else "an IP address or a host name"
 
 
+def _helpers(target):
+    return ("local", "remote", "none") if target == "k1" else \
+        ("same_host", "none")
+
+
+def _rel(env, path):
+    try:
+        return os.path.relpath(path, env.path(env.config_dir))
+    except ValueError:
+        return path
+
+
 def collect(env, asker):
     """All answers for env's target (see the module doc). Raises
     detect.DetectError for a config the installer can't work with, AskError
     for a missing or bad answer when not interactive."""
     a = asker.answers
     a["warnings"] = warnings = []
-    cfg = env.config
+    # the user's files only: on a second run the merged config has the
+    # installer's own sections too (its [bed_mesh] zero reference, [lidar])
+    cfg = detect.user_config(env)
+    # a [lidar] of a manual install: its values are the defaults
+    mine = detect.user_files(env, "lidar")
+    ul = detect.lidar_answers(cfg) if mine else {}
+    if ul.get("helper") not in (None,) + _helpers(env.target):
+        ul.pop("helper")
+        ul.pop("helper_ip", None)
     kin = detect.kinematics(cfg)
     if kin not in (None, "cartesian", "corexy", "corexz", "hybrid_corexy",
                    "limited_cartesian", "limited_corexy"):
@@ -154,22 +175,30 @@ def collect(env, asker):
                        for n in names))
     pre = presets.PRESETS[p]
 
-    # ---- where the module sits on the toolhead
+    # ---- where the module sits on the toolhead (a preset's mount only
+    # without a [lidar] of the user's own)
     mount = pre.get("mount")
-    if mount:
+    if mount and not mine:
         a.update(mount)
     else:
+        d = dict(mount or {"x_offset": -36.0, "y_offset": -21.2,
+                           "x_dir": -1, "scan_z": 3.0})
+        d.update(ul)
         asker.say("")
         asker.say("Where the LiDAR sits. Measure from the nozzle to the middle"
                   " of the laser line (the module's window), in mm. A ruler"
                   " is enough: LIDAR_OFFSET_CALIBRATION measures it exactly"
                   " later.")
+        if mine:
+            asker.say("The defaults are your [lidar]'s (%s)." % (
+                ", ".join(_rel(env, f) for f in mine),))
         asker.ask("x_offset", "X offset (+ = right of the nozzle, - = left)",
-                  -36.0, "float")
+                  d["x_offset"], "float")
         asker.ask("y_offset", "Y offset (+ = behind the nozzle, - = in front)",
-                  -21.2, "float")
+                  d["y_offset"], "float")
         o = asker.ask(
-            "orientation", "Orientation", "same", "choice",
+            "orientation", "Orientation",
+            "same" if d["x_dir"] < 0 else "turned", "choice",
             choices=["same", "turned"],
             help="The laser line must run along X (left-right).\n"
                  "same    the module the same way round as on a K1 Max"
@@ -185,14 +214,17 @@ def collect(env, asker):
             except ValueError as e:
                 return str(e)
             return None
+        dh = presets.WORK_DISTANCE - d["scan_z"]
         h = asker.ask(
             "mount_height", "Height of the module's window above the nozzle"
-            " tip (mm)", presets.WORK_DISTANCE - 3.0, "float",
+            " tip (mm)", dh, "float",
             check=ok_height,
             help="The module reads 25-28 mm below itself; the nozzle height"
                  " for scans follows from this (23.5 mm: 3 mm, as on a K1"
                  " Max).")
-        a["scan_z"] = presets.scan_z_for(h)
+        # the default kept as it was (scan_z_for rounds to 0.1 mm)
+        a["scan_z"] = d["scan_z"] if h == dh and "scan_z" in ul else \
+            presets.scan_z_for(h)
     a["offset_z"] = a["scan_z"]
     a["camera"] = a["x_dir"] < 0
 
@@ -200,7 +232,8 @@ def collect(env, asker):
     modes = ["load_cell", "probe", "gcode", "none"]
     t = asker.ask(
         "touch", "Nozzle touch for the calibrations",
-        pre.get("touch", detect.touch_default(cfg)), "choice", choices=modes,
+        ul.get("touch", pre.get("touch", detect.touch_default(cfg))),
+        "choice", choices=modes,
         help="load_cell  Kalico's [load_cell_probe] (best: the nozzle"
              " itself)\n"
              "probe      your [probe]/[bltouch]/eddy probe, moved over the"
@@ -211,10 +244,12 @@ def collect(env, asker):
              " check still work")
     if t == "gcode":
         asker.ask("touch_gcode", "Touch command",
-                  pre.get("touch_gcode", "NOZZLE_TOUCH"))
+                  ul.get("touch_gcode", pre.get("touch_gcode",
+                                                "NOZZLE_TOUCH")))
         asker.ask("touch_result", "Status value with the contact Z"
                   " (object:key)",
-                  pre.get("touch_result", "nozzle_touch:last_touch_z"),
+                  ul.get("touch_result", pre.get(
+                      "touch_result", "nozzle_touch:last_touch_z")),
                   check=lambda v: None if ":" in v else "object:key")
     else:
         a["touch_gcode"] = a["touch_result"] = None
@@ -228,11 +263,12 @@ def collect(env, asker):
     else:
         dmin = (max(travel[0], 0.0) + 5.0, max(travel[2], 0.0) + 5.0)
         dmax = (travel[1] - 5.0, travel[3] - 5.0)
+    dmin, dmax = ul.get("mesh_min", dmin), ul.get("mesh_max", dmax)
     mmin = asker.ask("mesh_min", "Mesh area from X,Y (keep off clips)", dmin,
                      "pair")
     mmax = asker.ask("mesh_max", "Mesh area to X,Y", dmax, "pair")
-    a["twist_y"] = pre.get("twist_y")
-    a["ytwist_x"] = pre.get("ytwist_x")
+    a["twist_y"] = ul.get("twist_y", pre.get("twist_y"))
+    a["ytwist_x"] = ul.get("ytwist_x", pre.get("ytwist_x"))
     area = presets.laser_area(travel, (a["x_offset"], a["y_offset"]),
                               mmin, mmax)
     cov = presets.coverage(area, (mmin[0], mmax[0], mmin[1], mmax[1]))
@@ -260,8 +296,8 @@ def collect(env, asker):
     # ---- the analysis service
     if env.target == "k1":
         h = asker.ask(
-            "helper", "Where the analysis runs", "local", "choice",
-            choices=["local", "remote", "none"],
+            "helper", "Where the analysis runs", ul.get("helper", "local"),
+            "choice", choices=list(_helpers("k1")),
             help="local   on the K1 itself (slower, no camera or flow"
                  " calibrations: no numpy here)\n"
                  "remote  on a helper computer (a Pi 4 is plenty): everything"
@@ -269,8 +305,9 @@ def collect(env, asker):
                  "none    only basic scans (no meshes, no first-layer check)")
     else:
         h = asker.ask(
-            "helper", "Where the analysis runs", "same_host", "choice",
-            choices=["same_host", "none"],
+            "helper", "Where the analysis runs",
+            ul.get("helper", "same_host"), "choice",
+            choices=list(_helpers("host")),
             help="same_host  the helper service on this computer (meshes,"
                  " first-layer check, camera calibrations with numpy)\n"
                  "none       only basic scans")
@@ -280,8 +317,8 @@ def collect(env, asker):
                             " python3-numpy python3-pil)")
     a["helper_ip"] = None
     if h == "remote":
-        asker.ask("helper_ip", "Helper computer's IP address", None,
-                  check=_check_host)
+        asker.ask("helper_ip", "Helper computer's IP address",
+                  ul.get("helper_ip"), check=_check_host)
 
     # ---- the module (host: the udev rule names it by its USB serial)
     a["driver_serial"] = None

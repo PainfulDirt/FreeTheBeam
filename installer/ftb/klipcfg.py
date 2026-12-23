@@ -33,6 +33,7 @@ class Config:
         self.saved = {}
         self._names = {}        # key -> display name
         self._files = {}        # key -> every file that has the section
+        self._runs = []         # (name, file, [(option, value)]) as read
 
     def _section(self, name, path):
         k = _key(name)
@@ -44,6 +45,26 @@ class Config:
             self.sections[name] = {}
             self.origin[name] = path
         return self.sections[self._names[k]]
+
+    def add(self, name, path, items):
+        """[name]'s options as read from path (later values win)."""
+        items = list(items)
+        self._section(name, path).update(items)
+        self._runs.append((name, path, items))
+
+    def only(self, keep):
+        """The config as if only the files keep(path) is true for had been
+        read: their sections merged in the same order. The SAVE_CONFIG
+        values and the errors stay; files and missing are filtered too."""
+        c = Config()
+        c.files = [f for f in self.files if keep(f)]
+        c.missing = [f for f in self.missing if keep(f)]
+        c.errors = list(self.errors)
+        c.saved = dict((k, dict(v)) for k, v in self.saved.items())
+        for name, path, items in self._runs:
+            if keep(path):
+                c.add(name, path, items)
+        return c
 
     def has(self, name):
         return _key(name) in self._names
@@ -127,7 +148,7 @@ def _parse_text(cfg, text, path, depth, autosave=True):
             del run[:]
             return
         for s in cp.sections():
-            cfg._section(s, path).update(cp.items(s))
+            cfg.add(s, path, cp.items(s))
         del run[:]
     for ln in main.splitlines(True):
         m = HEADER.match(ln)

@@ -166,6 +166,91 @@ class TestCollect(unittest.TestCase):
         self.assertEqual(a["touch_result"], "nozzle_touch:last_touch_z")
         self.assertEqual(a["mesh_max"], (215.0, 215.0))
 
+    def test_collect_ignores_own_files(self):
+        # a second run: freethebeam/ is included and has its own [bed_mesh]
+        # override; the decisions come from the user's files only
+        ftb = "home/pi/printer_data/config/freethebeam/"
+        a, out = self.pi({
+            "home/pi/printer_data/config/printer.cfg":
+                fakeroot.PI_PRINTER_CFG +
+                "\n[include freethebeam/freethebeam.cfg]\n",
+            ftb + "freethebeam.cfg": "[include lidar.cfg]\n",
+            ftb + "lidar.cfg": (
+                "[bed_mesh]\nzero_reference_position: 1, 2\n"
+                "mesh_min: 50, 50\nmesh_max: 100, 100\n\n"
+                "[load_cell_probe]\nsensor_type: hx711\n")},
+            x_offset=30, y_offset=0, mount_height=20.5)
+        self.assertEqual(a["zero_ref"], (117.5, 117.5))   # asked again
+        self.assertEqual(a["mesh_min"], (10.0, 10.0))
+        self.assertEqual(a["mesh_max"], (190.0, 225.0))
+        self.assertEqual(a["touch"], "probe")              # not load_cell
+
+    def test_collect_bed_mesh_only_in_own_files(self):
+        ftb = "home/pi/printer_data/config/freethebeam/"
+        cfg = fakeroot.PI_PRINTER_CFG.replace(
+            "[bed_mesh]\nmesh_min: 10, 10\nmesh_max: 190, 225\n", "")
+        a, out = self.pi({
+            "home/pi/printer_data/config/printer.cfg":
+                cfg + "\n[include freethebeam/lidar.cfg]\n",
+            ftb + "lidar.cfg": "[bed_mesh]\nzero_reference_position: 1, 2\n"},
+            x_offset=30, y_offset=0, mount_height=20.5)
+        self.assertIsNone(a["zero_ref"])
+        self.assertTrue(any("no [bed_mesh]" in w for w in a["warnings"]))
+
+    USER_LIDAR = ("[gcode_macro PAUSE]\ngcode:\n\n"
+                  "[lidar]\nx_offset: -35.5\nscan_z: 3.25\n"
+                  "service: 192.168.1.34:7131\nmesh_min: 10, 10\n"
+                  "mesh_max: 260, 255\ntwist_y: 150\ntouch: probe\n"
+                  "captures: 5\n")
+
+    def test_collect_takes_users_lidar(self):
+        # a manual 0.x install: its [lidar] gives the defaults, the preset
+        # the rest
+        a, out = self.k1({"usr/data/printer_data/config/client.cfg":
+                          self.USER_LIDAR})
+        self.assertEqual(a["printer"], "k1max")
+        self.assertEqual((a["x_offset"], a["y_offset"], a["x_dir"]),
+                         (-35.5, -21.2, -1))
+        self.assertEqual((a["scan_z"], a["offset_z"]), (3.25, 3.25))
+        self.assertEqual((a["helper"], a["helper_ip"]),
+                         ("remote", "192.168.1.34"))
+        self.assertEqual((a["mesh_min"], a["mesh_max"]),
+                         ((10.0, 10.0), (260.0, 255.0)))
+        self.assertEqual((a["twist_y"], a["ytwist_x"]),
+                         (150.0, (100.0, 200.0)))
+        self.assertEqual(a["touch"], "probe")
+        self.assertIn("client.cfg", out.text())
+        # given answers still win
+        a, out = self.k1({"usr/data/printer_data/config/client.cfg":
+                          self.USER_LIDAR}, x_offset=-30, helper="local")
+        self.assertEqual((a["x_offset"], a["helper"], a["helper_ip"]),
+                         (-30.0, "local", None))
+
+    def test_collect_users_lidar_local_service(self):
+        a, out = self.k1({"usr/data/printer_data/config/client.cfg":
+                          "[lidar]\nservice: 127.0.0.1:7131\n"
+                          "service_local: True\nx_dir: 1\n"})
+        self.assertEqual(a["helper"], "local")
+        self.assertEqual(a["x_dir"], 1)
+        self.assertEqual((a["x_offset"], a["scan_z"]), (-36.0, 3.0))
+        self.assertEqual(a["touch"], "load_cell")     # the preset's
+
+    def test_collect_users_lidar_host(self):
+        a, out = self.pi({"home/pi/printer_data/config/mainsail.cfg":
+                          "[gcode_macro CANCEL_PRINT]\ngcode:\n\n"
+                          "[lidar]\nx_offset: 30\ny_offset: 0\nx_dir: 1\n"
+                          "scan_z: 6\nservice: 127.0.0.1:7132\n"
+                          "touch: gcode\ntouch_gcode: MY_TOUCH\n"
+                          "touch_result: my_touch:z\nytwist_x: 50, 100, 150"
+                          "\n"})
+        self.assertEqual((a["x_offset"], a["y_offset"], a["x_dir"]),
+                         (30.0, 0.0, 1))
+        self.assertEqual(a["scan_z"], 6.0)
+        self.assertEqual(a["helper"], "same_host")
+        self.assertEqual((a["touch"], a["touch_gcode"], a["touch_result"]),
+                         ("gcode", "MY_TOUCH", "my_touch:z"))
+        self.assertEqual(a["ytwist_x"], (50.0, 100.0, 150.0))
+
     def test_collect_missing_stepper_clear_error(self):
         root = fakeroot.pi(tempfile.mkdtemp(), {
             "home/pi/printer_data/config/printer.cfg":

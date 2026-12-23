@@ -189,12 +189,40 @@ def detect(root="/", home=None, instance=None, environ=None):
 
 # ----------------------------------------------------------- config facts
 
+def _own(env, path):
+    """path (a real path, as Config has it) is one of the installer's own
+    files (in freethebeam/)."""
+    d = env.path(env.ftb_dir)
+    return d is not None and os.path.abspath(path).startswith(
+        os.path.abspath(d) + os.sep)
+
+
+def user_files(env, section):
+    """The files outside freethebeam/ that have [section]: only those are
+    the user's (a second run reads the installer's own files too)."""
+    if env.config is None:
+        return []
+    return [f for f in env.config.defined_in(section) if not _own(env, f)]
+
+
+def user_config(env):
+    """env.config without the installer's own files: the user's config as if
+    FreeTheBeam weren't installed (None without a config). Every decision
+    about the user's config reads this one."""
+    if env.config is None:
+        return None
+    return env.config.only(lambda f: not _own(env, f))
+
+
 def _floats(text, n):
+    """text as n numbers (n None: any number of them, at least one)."""
     try:
         v = tuple(float(x) for x in text.replace(",", " ").split())
     except (AttributeError, ValueError):
         return None
-    return v if len(v) == n else None
+    if not v or (n is not None and len(v) != n):
+        return None
+    return v
 
 
 def travel(cfg):
@@ -249,3 +277,48 @@ def mesh_limits(cfg):
     lo = _floats(cfg.get("bed_mesh", "mesh_min"), 2)
     hi = _floats(cfg.get("bed_mesh", "mesh_max"), 2)
     return (lo, hi) if lo and hi else None
+
+
+TOUCH_MODES = ("load_cell", "probe", "gcode", "none")
+LOOPBACK = ("127.0.0.1", "localhost")
+
+
+def lidar_answers(cfg):
+    """The answers a [lidar] section in cfg gives (a manual install), by the
+    keys of ask.collect(): only the options it has, and only the values the
+    installer can write again. helper: 127.0.0.1:7131 with service_local is
+    local, <ip>:7131 remote (helper_ip), 127.0.0.1:7132 same_host."""
+    sec = cfg.section("lidar") if cfg is not None else None
+    if sec is None:
+        return {}
+    out = {}
+    for k in ("x_offset", "y_offset", "scan_z", "twist_y"):
+        v = _floats(sec.get(k), 1)
+        if v:
+            out[k] = v[0]
+    v = _floats(sec.get("x_dir"), 1)
+    if v and v[0] != 0:
+        out["x_dir"] = -1 if v[0] < 0 else 1
+    for k in ("mesh_min", "mesh_max"):
+        v = _floats(sec.get(k), 2)
+        if v:
+            out[k] = v
+    v = _floats(sec.get("ytwist_x"), None)
+    if v:
+        out["ytwist_x"] = v
+    t = (sec.get("touch") or "").strip().lower()
+    if t in TOUCH_MODES:
+        out["touch"] = t
+    for k in ("touch_gcode", "touch_result"):
+        if (sec.get(k) or "").strip():
+            out[k] = sec[k].strip()
+    host, _, port = (sec.get("service") or "").strip().rpartition(":")
+    local = (sec.get("service_local") or "").strip().lower() in (
+        "1", "true", "yes", "on")
+    if port == "7131" and host in LOOPBACK and local:
+        out["helper"] = "local"
+    elif port == "7131" and host and host not in LOOPBACK and not local:
+        out["helper"], out["helper_ip"] = "remote", host
+    elif port == "7132" and host in LOOPBACK:
+        out["helper"] = "same_host"
+    return out

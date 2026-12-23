@@ -85,6 +85,33 @@ class Reading(unittest.TestCase):
         self.assertEqual(cfg.missing, [os.path.join(d, "gone.cfg")])
         self.assertEqual(cfg.get("printer", "kinematics"), "cartesian")
 
+    def test_only_some_files(self):
+        # the user's config without the installer's folder: as if those
+        # files were never read, the merge order of the others kept
+        d = tree({"printer.cfg": "[bed_mesh]\nmesh_min: 5,5\n"
+                                 "[include ftb/a.cfg]\n[include o.cfg]\n"
+                                 "[include ftb/gone.cfg]\n",
+                  "ftb/a.cfg": "[bed_mesh]\nzero_reference_position: 1,2\n"
+                               "mesh_min: 7,7\n[lidar]\nx_offset: 3\n",
+                  "o.cfg": "[bed_mesh]\nmesh_max: 200, 200\n"
+                           "[exclude_object]\n"})
+        cfg = klipcfg.read_config(os.path.join(d, "printer.cfg"))
+        ftb = os.path.join(d, "ftb") + os.sep
+        u = cfg.only(lambda f: not f.startswith(ftb))
+        self.assertEqual(u.sections["bed_mesh"],
+                         {"mesh_min": "5,5", "mesh_max": "200, 200"})
+        self.assertFalse(u.has("lidar"))
+        self.assertTrue(u.has("exclude_object"))
+        self.assertEqual(u.defined_in("bed_mesh"),
+                         [os.path.join(d, "printer.cfg"),
+                          os.path.join(d, "o.cfg")])
+        self.assertEqual(u.missing, [])
+        self.assertEqual([os.path.relpath(f, d) for f in u.files],
+                         ["printer.cfg", "o.cfg"])
+        # the full config is unchanged
+        self.assertEqual(cfg.get("bed_mesh", "mesh_min"), "7,7")
+        self.assertTrue(cfg.has("lidar"))
+
     def test_unreadable_file_is_an_error_not_a_traceback(self):
         d = tree({"printer.cfg": "kinematics: corexy\n[printer]\n"})
         cfg = klipcfg.read_config(os.path.join(d, "printer.cfg"))
