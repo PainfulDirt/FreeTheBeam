@@ -200,12 +200,99 @@ class Host(installbase.Base):
                       " using NEWMODULE99", self.text())
         self.assertEqual(self.state()["answers"]["driver_serial"],
                          "NEWMODULE99")
-        # a given serial wins
+        # a given serial that isn't plugged in: refused, nothing changed
         answers = os.path.join(self.tmp, "a.json")
         with open(answers, "w") as f:
             json.dump({"driver_serial": "5A1F012345"}, f)
-        self.install("--answers", answers)
+        before = self.snap()
+        self.assertEqual(self.run_cli("install", "--yes", "--answers",
+                                      answers), 1)
+        self.assertIn("NEWMODULE99", self.text())
+        self.assertEqual(self.snap(), before)
+
+    def modules(self, *serials):
+        """The CH343 devices plugged in now: these serials."""
+        import shutil
+        shutil.rmtree(self.real("/sys/bus/usb/devices"))
+        for i, sn in enumerate(serials):
+            d = "/sys/bus/usb/devices/1-%d/" % (i + 1,)
+            for k, v in (("idVendor", "1a86"), ("idProduct", "55d3"),
+                         ("serial", sn)):
+                self.put(d + k, v + "\n")
+
+    def test_host_two_modules_saved_serial_gone(self):
+        # neither is the saved one: upgrade and --yes refuse (no stale
+        # rule); interactive, the modules found are the choices
+        self.install()
+        self.modules("BBB", "CCC")
+        before = self.snap()
+        for args in (("upgrade",), ("install", "--yes")):
+            with self.subTest(args=args):
+                self.assertEqual(self.run_cli(*args), 1, self.text())
+                self.assertIn("BBB, CCC", self.text())
+                self.assertIn("driver_serial", self.text())
+                self.assertEqual(self.snap(), before)
+
+        def enter(p=""):
+            return "CCC" if "serial" in p else ""
+        self.assertEqual(self.run_cli("install", inp=enter), 0, self.text())
+        self.assertIn('ATTRS{serial}=="CCC"', self.read(RULE))
+        # CCC is plugged in: upgrade keeps it
+        self.assertEqual(self.run_cli("upgrade"), 0, self.text())
+        self.assertIn('ATTRS{serial}=="CCC"', self.read(RULE))
+
+    def test_host_no_module_found_saved_serial_kept(self):
+        self.install()
+        self.modules()
+        self.assertEqual(self.run_cli("upgrade"), 0, self.text())
         self.assertIn('ATTRS{serial}=="5A1F012345"', self.read(RULE))
+
+    def test_host_uninstall_refused_while_printing(self):
+        self.install()
+        after = self.snap()
+        n = len(self.calls())
+        for state in ("printing", "paused"):
+            self.mr.print_state = state
+            for args in (("--yes",), ("--dry-run",), ()):
+                with self.subTest(state=state, args=args):
+                    code = self.run_cli("uninstall", *args,
+                                        inp=lambda p="": "y")
+                    self.assertEqual(code, 1, self.text())
+                    self.assertIn("printing: run sh install.sh uninstall"
+                                  " after the print", self.text())
+                    self.assertEqual(self.snap(), after)
+                    self.assertEqual(self.calls()[n:], [])
+        # Moonraker down: unknown, uninstall goes on
+        url, sock = installbase.nobody()
+        self.addCleanup(sock.close)
+        self.assertEqual(self.run_cli("uninstall", "--yes",
+                                      moonraker_url=url), 0, self.text())
+
+    def test_host_our_units_keep_their_undo(self):
+        # systemd says our own units are enabled (they are, since the
+        # first run): a re-install and an upgrade still take them for
+        # ours, and uninstall disables them
+        before = self.snap()
+        self.install()
+        self.fail_tool("systemctl-is-enabled", 0)
+        self.install()
+        self.assertNotIn("manual install", self.text())
+        self.assertEqual(self.run_cli("upgrade"), 0, self.text())
+        self.assertNotIn("manual install", self.text())
+        # every run's enable has its undo
+        for unit in ("lidar-direct", "lidar-helper"):
+            undos = [e["undo"] for e in self.state()["record"]
+                     if e["op"] == "run" and
+                     e["argv"] == ["systemctl", "enable", unit]]
+            self.assertEqual(undos, [["systemctl", "disable", "--now",
+                                      unit]] * 3)
+        n = len(self.calls())
+        self.assertEqual(self.run_cli("uninstall", "--yes"), 0, self.text())
+        calls = self.calls()[n:]
+        self.assertIn("systemctl disable --now lidar-direct", calls)
+        self.assertIn("systemctl disable --now lidar-helper", calls)
+        self.assertNotIn("systemctl restart lidar-direct", calls)
+        self.assertEqual(self.snap_without_removed(), before)
 
     def manual_install(self):
         """What host/install.sh leaves: a [lidar] in printer.cfg, its

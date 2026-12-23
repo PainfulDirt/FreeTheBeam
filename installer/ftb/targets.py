@@ -604,10 +604,10 @@ def removed_dir(env, stamp):
     return d
 
 
-def uninstall(env, plan, record=None, printing=False):
+def uninstall(env, plan, record=None):
     """Take back what the record says was done (only what is still as the
     installer left it), let systemd and udev read the files again (and
-    start a manual install's units again, unless printing), then move
+    start a manual install's units again), then move
     freethebeam/ aside, last. plan: a Plan without record_path (a record
     written later would make the folder again). Returns (what undo left in
     place, where freethebeam/ went: the paths in freethebeam/ are given
@@ -635,12 +635,8 @@ def uninstall(env, plan, record=None, printing=False):
     back = [u for u in ("lidar-direct", "lidar-helper")
             if _enable(record, u) == "manual" and (
                 plan.dry_run or env.exists(_unit_path(u)))]
-    if back and printing:
-        plan.out("printing: start the manual install's driver after the"
-                 " print (%s)" % (driver_restart_hint(env, back),))
-    elif back:
-        for unit in back:
-            plan.run(["systemctl", "restart", unit], check=False)
+    for unit in back:
+        plan.run(["systemctl", "restart", unit], check=False)
     dst = removed_dir(env, plan.stamp)
     if not plan.move(env.ftb_dir, dst):
         return left, None

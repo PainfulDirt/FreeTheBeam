@@ -371,12 +371,14 @@ class TestCollect(unittest.TestCase):
         self.assertEqual(a["driver_serial"], "NEWMODULE99")
         self.assertTrue(any("[NEWMODULE99]" in p for p in prompts
                             if "serial" in p), prompts)
-        # a given serial still wins, without a word
+        # a given serial that is plugged in wins, without a word
+        root2 = fakeroot.pi(tempfile.mkdtemp(), usb=("NEWMODULE99", "B2"))
+        env2 = detect.detect(root2, home="/home/pi")
         out = Quiet()
-        a = ask.collect(env, ask.Asker({"driver_serial": "OLD1"},
-                                       interactive=False, out=out,
-                                       defaults={"driver_serial": "X"}))
-        self.assertEqual(a["driver_serial"], "OLD1")
+        a = ask.collect(env2, ask.Asker({"driver_serial": "B2"},
+                                        interactive=False, out=out,
+                                        defaults={"driver_serial": "X"}))
+        self.assertEqual(a["driver_serial"], "B2")
         self.assertNotIn("module serial", out.text())
         # nothing found (or the same one): the saved one
         root = fakeroot.pi(tempfile.mkdtemp(), usb=())
@@ -386,6 +388,50 @@ class TestCollect(unittest.TestCase):
                                        defaults={"driver_serial": "OLD1"}))
         self.assertEqual(a["driver_serial"], "OLD1")
         self.assertNotIn("module serial", out.text())
+
+    def test_collect_serial_none_of_the_modules_found(self):
+        # given or saved, a serial that isn't plugged in while modules are:
+        # --yes refuses, naming the ones found; interactive asks among them
+        two = fakeroot.pi(tempfile.mkdtemp(), usb=("BBB", "CCC"))
+        one = fakeroot.pi(tempfile.mkdtemp(), usb=("BBB",))
+        for root, given, saved in ((two, {}, "OLD1"),
+                                   (two, {"driver_serial": "OLD1"}, None),
+                                   (one, {"driver_serial": "OLD1"}, "BBB")):
+            env = detect.detect(root, home="/home/pi")
+            found = ", ".join(env.usb)
+            with self.subTest(usb=env.usb, given=given, saved=saved):
+                with self.assertRaises(ask.AskError) as cm:
+                    ask.collect(env, ask.Asker(
+                        dict(given), interactive=False, out=Quiet(),
+                        defaults={"driver_serial": saved}))
+                e = str(cm.exception)
+                self.assertIn("driver_serial", e)
+                self.assertIn("OLD1", e)
+                self.assertIn(found, e)
+                self.assertIn("--answers", e)
+                prompts = []
+                answers = iter(["nope", "BBB"])
+                out = Quiet()
+
+                def inp(p=""):
+                    prompts.append(p)
+                    return next(answers) if "serial" in p else ""
+                a = ask.collect(env, ask.Asker(
+                    dict(given), interactive=True, out=out, inp=inp,
+                    defaults={"driver_serial": saved}))
+                self.assertEqual(a["driver_serial"], "BBB")
+                self.assertIn("OLD1", out.text())
+                self.assertEqual(len([p for p in prompts if "serial" in p]),
+                                 2)
+                self.assertIn("(%s)" % (found,), out.text())
+
+    def test_collect_two_modules_saved_one_plugged_in(self):
+        root = fakeroot.pi(tempfile.mkdtemp(), usb=("BBB", "CCC"))
+        env = detect.detect(root, home="/home/pi")
+        out = Quiet()
+        a = ask.collect(env, ask.Asker(interactive=False, out=out,
+                                       defaults={"driver_serial": "CCC"}))
+        self.assertEqual(a["driver_serial"], "CCC")
 
     def test_asker_defaults_not_a_dict(self):
         a = ask.Asker(interactive=False, out=Quiet(), defaults=[1])

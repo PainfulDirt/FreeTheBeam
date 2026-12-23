@@ -168,6 +168,53 @@ def _rel(env, path):
         return path
 
 
+SERIAL = "driver_serial"
+SERIAL_TEXT = ("The LiDAR module's USB serial (plug it in, or: udevadm info"
+               " -a /dev/ttyACM0 | grep serial)")
+
+
+def _check_serial(v):
+    return None if re.match(r"^[A-Za-z0-9_.\-]+$", v) else \
+        "letters and digits only"
+
+
+def _driver_serial(env, asker):
+    """host: the module's USB serial. The one module plugged in wins over a
+    saved serial, a given one over both. A given or saved serial that none
+    of the modules plugged in has (a stale udev rule): asked for among
+    them, or AskError when not interactive."""
+    found = list(env.usb)
+    sn = found[0] if len(found) == 1 else None
+    saved = asker.defaults.get(SERIAL)
+    if SERIAL in asker.given:
+        want, what = asker.given[SERIAL], "given"
+    elif sn is None:
+        want, what = saved, "saved"
+        asker.say("Found %d CH343 USB devices (1a86:55d3) with a serial"
+                  " number%s." % (len(found), ": " + ", ".join(found)
+                                  if found else ""))
+    else:
+        want, what = None, None
+        if saved is not None and str(saved) != sn:
+            asker.say("module serial: saved %s, found %s: using %s"
+                      % (saved, sn, sn))
+    if want is None or not found or str(want) in found:
+        return asker.ask(SERIAL, SERIAL_TEXT, sn, check=_check_serial,
+                         found=True)
+    listed = ", ".join(found)
+    if not asker.interactive:
+        raise AskError(
+            "%s: the %s serial %s is none of the CH343 modules plugged in"
+            " (%s): plug in the LiDAR module and run sh install.sh to choose"
+            " it, or give its serial as %s in --answers FILE"
+            % (SERIAL, what, want, listed, SERIAL))
+    asker.say("module serial: the %s serial %s is none of the modules"
+              " plugged in: choose one" % (what, want))
+    asker.given.pop(SERIAL, None)
+    return asker.ask(SERIAL, SERIAL_TEXT, sn, "choice", choices=found,
+                     found=True)
+
+
 def collect(env, asker):
     """All answers for env's target (see the module doc). Raises
     detect.DetectError for a config the installer can't work with, AskError
@@ -358,23 +405,7 @@ def collect(env, asker):
     # ---- the module (host: the udev rule names it by its USB serial)
     a["driver_serial"] = None
     if env.target == "host":
-        # the module plugged in now wins over a saved serial (a given one
-        # wins over both)
-        sn = env.usb[0] if len(env.usb) == 1 else None
-        saved = asker.defaults.get("driver_serial")
-        if "driver_serial" not in asker.given:
-            if sn is None:
-                asker.say("Found %d CH343 USB devices (1a86:55d3) with a"
-                          " serial number%s." % (
-                              len(env.usb), ": " + ", ".join(env.usb)
-                              if env.usb else ""))
-            elif saved is not None and str(saved) != sn:
-                asker.say("module serial: saved %s, found %s: using %s"
-                          % (saved, sn, sn))
-        asker.ask("driver_serial", "The LiDAR module's USB serial (plug it"
-                  " in, or: udevadm info -a /dev/ttyACM0 | grep serial)", sn,
-                  check=lambda v: None if re.match(r"^[A-Za-z0-9_.\-]+$", v)
-                  else "letters and digits only", found=True)
+        _driver_serial(env, asker)
 
     # ---- print hooks, Moonraker, restart
     if env.target == "k1":

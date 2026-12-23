@@ -98,7 +98,7 @@ machines.
 | `zero_ref` | `[bed_mesh] zero_reference_position` | `[safe_z_home]`, else the middle of the bed | Only asked if `[bed_mesh]` exists and has none. Must be where Z is homed or touched. `none` leaves it out. |
 | `helper` | Where the analysis runs | K1: `local`. Host: `same_host` | K1: `local`, `remote`, `none`. Host: `same_host`, `none`. See below. |
 | `helper_ip` | Helper computer's IP | (none) | Only with `remote`. An IP or a host name. |
-| `driver_serial` | The module's USB serial | the one module found | Host only. The module found wins over a saved serial (a swapped module); one in `--answers` wins over both. |
+| `driver_serial` | The module's USB serial | the one module found | Host only. The one module found wins over a saved serial (a swapped module). A serial given or saved that none of the modules plugged in has is asked for again, the modules found as the choices; with `--yes` and `upgrade` the installer refuses. |
 | `hooks` | Hook into Simple AF's print macros | yes | K1 only. Adds only hooks you haven't defined. |
 | `update_manager` | Add to Moonraker's update manager | yes if there is a `moonraker.conf` | |
 | `webcam` | Add the module's IR camera as a webcam | yes with `k1max` and Moonraker | Shows while the `LiDAR_Camera` switch is on. |
@@ -190,7 +190,8 @@ sudo sh ~/FreeTheBeam/install.sh --yes --answers pi.json --dry-run
 Check the output, then run it again without `--dry-run`.
 
 `--yes` stops with an error when a question has no default, such as
-`driver_serial` when no module (or more than one) is found.
+`driver_serial` when no module (or more than one) is found, or when the
+serial given or saved is none of the modules plugged in.
 
 The exit code is 0 when it worked, 1 when the installer refused (it prints
 why) and 2 on an error. An error the installer has no words for (a bug)
@@ -329,7 +330,10 @@ check if Klipper is up. A Klipper that answers `Unknown command` to
 `LIDAR_SETUP_CHECK` runs no plugin of this checkout's: run `sh install.sh`.
 
 **Uninstall** takes back what the installer recorded: its links, services,
-init script, udev rule, include lines and the webcam entry it added. A file
+init script, udev rule, include lines and the webcam entry it added. It
+refuses while a print runs or is paused, `--yes` and `--dry-run` too: the
+driver stops with it, and a LiDAR command in the print would then fail and
+stop the print. Run it after the print. A file
 you changed since the installer wrote it stays, and uninstall lists it.
 Then it restarts Klipper if it is idle (not with `--no-restart`, nor if you
 answered no to `restart`). On a K1 the driver keeps running until the next
@@ -371,7 +375,10 @@ udevadm info -a /dev/ttyACM0 | grep serial
 ```
 
 Give that serial at the `driver_serial` question, or as
-`"driver_serial": "..."` in an answers file.
+`"driver_serial": "..."` in an answers file. A saved or given serial that
+none of the modules plugged in has (another module, or a typo) is not used:
+`sh install.sh` asks you to choose among the ones found, and `--yes` or
+`upgrade` refuse and name them.
 
 **Klipper is printing.** Nothing is restarted: not Klipper, and not the
 driver or the helper either. Restart them when the print is done (a

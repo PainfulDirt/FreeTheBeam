@@ -463,6 +463,35 @@ class K1(installbase.Base):
         self.assertIn("Traceback", written)
         self.assertFalse(os.path.exists(self.real(self.ftb)))
 
+    def test_k1_uninstall_refused_while_printing(self):
+        self.install()
+        after = self.snap()
+        n = len(self.calls())
+        self.mr.print_state = "printing"
+        for args in (("--yes",), ("--dry-run",)):
+            with self.subTest(args=args):
+                self.assertEqual(self.run_cli("uninstall", *args), 1)
+                self.assertIn("refused: printing: run sh install.sh"
+                              " uninstall after the print", self.text())
+                self.assertEqual(self.snap(), after)
+                self.assertEqual(self.calls()[n:], [])
+        self.mr.print_state = "complete"
+        self.assertEqual(self.run_cli("uninstall", "--yes"), 0, self.text())
+
+    def test_unexpected_error_in_a_dry_run_writes_nothing(self):
+        from ftb import targets
+        self.install()
+        before = self.snap()
+        with mock.patch.object(targets, "install",
+                               side_effect=RuntimeError("boom")), \
+                mock.patch("sys.stderr") as err:
+            code = self.run_cli("install", "--yes", "--dry-run")
+        self.assertEqual(code, 2)
+        self.assertEqual(self.snap(), before)
+        self.assertIn("details: the traceback above", self.text())
+        written = "".join(c.args[0] for c in err.write.call_args_list)
+        self.assertIn("RuntimeError: boom", written)
+
     def test_k1_leftover_checkout_helper_ip(self):
         # a manual install's k1max/helper-ip would win over the answer:
         # backed up and removed; uninstall puts it back

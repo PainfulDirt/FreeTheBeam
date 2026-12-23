@@ -342,14 +342,18 @@ def cmd_uninstall(o, inp, out, tools):
     if record is None:
         raise targets.Refused("nothing to take back: no %s (not installed by"
                               " sh install.sh)" % (targets.state_path(env),))
+    mr = moonraker.Moonraker(o.moonraker)
+    # the driver stops with its service: a LiDAR command in the print would
+    # fail and stop it (unknown, Moonraker down: it goes on)
+    if _printing(mr):
+        raise targets.Refused("printing: run sh install.sh uninstall after"
+                              " the print")
     if not (o.yes or o.dry_run):
         if inp("Take FreeTheBeam off this printer? [y/N] ").strip().lower() \
                 not in ("y", "yes"):
             raise targets.Refused("not confirmed: nothing was changed")
-    mr = moonraker.Moonraker(o.moonraker)
     plan = actions.Plan(env, o.dry_run, out, tools=tools)
-    left, moved = targets.uninstall(env, plan, record,
-                                    printing=_printing(mr))
+    left, moved = targets.uninstall(env, plan, record)
     out("")
     if moved:
         mine = [] if o.dry_run else sorted(
@@ -420,13 +424,14 @@ ERROR_LOG = "install-error.log"
 def _crashed(o, argv, e, out):
     """An error the installer has no words for (a bug): one line here, the
     traceback in <freethebeam>/install-error.log (on stderr without the
-    folder). Exit status 2."""
+    folder, and in a dry run). Exit status 2."""
     tb = traceback.format_exc()
     out("")
     out("error: %s: %s" % (type(e).__name__, e))
     env = getattr(o, "env", None)
     log = None
-    if env is not None and env.ftb_dir and \
+    # (a dry run writes nothing, not even this)
+    if env is not None and env.ftb_dir and not o.dry_run and \
             os.path.isdir(env.path(env.ftb_dir)):
         log = env.ftb_dir + "/" + ERROR_LOG
         try:
