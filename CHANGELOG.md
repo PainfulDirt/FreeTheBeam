@@ -7,6 +7,14 @@ between minor versions).
 
 ## [Unreleased]
 
+## [1.0.0] - unreleased
+
+One command sets FreeTheBeam up: `sh install.sh` asks which printer, where
+the LiDAR sits on the toolhead and where the analysis runs, then writes the
+config, links the plugin, sets up the driver (and on a Klipper host the
+udev rule and the services), and takes it all back with `uninstall`. The
+manual install guides stay for those who want to do it by hand.
+
 ### Added
 - **Installer** (`install.sh`): sets up a K1 with Simple AF, a Klipper host
   or a K1's helper computer from a few questions (plugin, driver, helper,
@@ -707,7 +715,8 @@ First public release.
 - Helper service for a second computer, K1 Max boot script, protocol, pinout
   and install docs, offline tests with a fake module.
 
-[Unreleased]: https://github.com/PainfulDirt/FreeTheBeam/compare/v0.7.0...HEAD
+[Unreleased]: https://github.com/PainfulDirt/FreeTheBeam/compare/v1.0.0...HEAD
+[1.0.0]: https://github.com/PainfulDirt/FreeTheBeam/compare/v0.7.0...v1.0.0
 [0.7.0]: https://github.com/PainfulDirt/FreeTheBeam/compare/v0.6.0...v0.7.0
 [0.6.0]: https://github.com/PainfulDirt/FreeTheBeam/compare/v0.5.2...v0.6.0
 [0.5.2]: https://github.com/PainfulDirt/FreeTheBeam/compare/v0.5.1...v0.5.2

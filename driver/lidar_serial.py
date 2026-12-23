@@ -20,7 +20,7 @@ import termios
 import time
 
 # FreeTheBeam release (also in klipper/lidar.py and CHANGELOG.md)
-__version__ = '0.7.0'
+__version__ = '1.0.0'
 
 PORT = '/dev/serial/by-id/creality-laser'
 BAUD = termios.B1500000

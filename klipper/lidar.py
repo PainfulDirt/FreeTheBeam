@@ -221,7 +221,7 @@ except ImportError:
     import lidar_checks
 
 # FreeTheBeam release (also in driver/lidar_serial.py and CHANGELOG.md)
-VERSION = "0.7.0"
+VERSION = "1.0.0"
 
 ETX = b"\x03"
 NAN = float("nan")
