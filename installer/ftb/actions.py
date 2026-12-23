@@ -9,7 +9,9 @@ Plan, which
   the new text next to it as <file>.new (the last install's sha256 of each
   file tells the user's edits from ours);
 - records every action, and with record_path writes the record to disk
-  after each one, so that a run that fails half way can still be undone.
+  after each one, so that a run that fails half way can still be undone
+  (after base_record, the earlier runs' record: the file is the whole
+  history).
 
 undo() walks a record back, and touches only what is still as the
 installer left it.
@@ -187,25 +189,6 @@ def _copy(src, dst):
     _own_like(dst, src)
 
 
-def _tree(real):
-    """What real is, to compare: a link's target, a file's bytes, a
-    folder's contents."""
-    if os.path.islink(real):
-        return ("link", os.readlink(real))
-    if os.path.isdir(real):
-        return ("dir", sorted((n, _tree(os.path.join(real, n)))
-                              for n in os.listdir(real)))
-    with open(real, "rb") as f:
-        return ("file", f.read())
-
-
-def _same(a, b):
-    try:
-        return _tree(a) == _tree(b)
-    except OSError:
-        return False
-
-
 def _kind(real):
     if os.path.islink(real):
         return "a link to %s" % (os.readlink(real),)
@@ -283,7 +266,8 @@ class Plan:
     nothing."""
 
     def __init__(self, env, dry_run=False, out=print, stamp=None,
-                 tools=None, prev_hashes=None, record_path=None):
+                 tools=None, prev_hashes=None, record_path=None,
+                 base_record=None):
         self.env = env
         self.dry_run = dry_run
         self.out = out
@@ -291,7 +275,9 @@ class Plan:
         self.tools = dict(tools or {})
         self.prev_hashes = dict(prev_hashes or {})
         self.record_path = record_path
-        self.record = []
+        # the earlier runs' record: the files written hold it first
+        self.base_record = list(base_record or [])
+        self.record = []        # this run's own
         self.hashes = {}
         self._first = {}        # path -> its backup (None: was not there)
         self._dirs = set()      # dry run: the folders it would have made
@@ -316,7 +302,8 @@ class Plan:
     def _dump(self, path):
         real = self.env.path(path)
         _makedirs(os.path.dirname(real))
-        _put(real, json.dumps(self.record, indent=1) + "\n", 0o644)
+        _put(real, json.dumps(self.base_record + self.record, indent=1)
+             + "\n", 0o644)
 
     def _backup(self, path, follow=False):
         """Back path up before this run's first change to it (a link as a
@@ -577,17 +564,136 @@ class Plan:
 
     @_action
     def save(self, path):
-        """The record as JSON at path (not in a dry run)."""
+        """base_record + the record as JSON at path (not in a dry run)."""
         if not self.dry_run:
             self._dump(path)
 
 
 # ---------------------------------------------------------------- undo
 
+class _View:
+    """The target as undo sees it. A dry run changes nothing on disk, so
+    what undo would have done so far is laid over the disk: {real path:
+    tree, or None (not there)} for the path and everything below it. A
+    tree is ("file", bytes), ("link", target) or ("dir", [(name, tree)]
+    sorted by name). Without anything laid over, it is the disk."""
+
+    def __init__(self, env):
+        self.env = env
+        self.over = {}
+
+    def _over(self, real):
+        """(True, tree) if real is at or below something laid over."""
+        p, names = real, []
+        while p not in self.over:
+            up = os.path.dirname(p)
+            if up == p:
+                return False, None
+            names.append(os.path.basename(p))
+            p = up
+        t = self.over[p]
+        for n in reversed(names):
+            if t is None or t[0] != "dir":
+                return True, None
+            t = dict(t[1]).get(n)
+        return True, t
+
+    def lay(self, real, tree):
+        below = real.rstrip("/") + "/"
+        for p in [p for p in self.over if p.startswith(below)]:
+            del self.over[p]
+        self.over[real] = tree
+
+    def kind(self, real):
+        """One of "file", "link", "dir", or None (not there)."""
+        hit, t = self._over(real)
+        if hit:
+            return t[0] if t else None
+        if os.path.islink(real):
+            return "link"
+        if os.path.isdir(real):
+            return "dir"
+        return "file" if os.path.exists(real) else None
+
+    def what(self, real):
+        k = self.kind(real)
+        if k == "link":
+            return "a link to %s" % (self.readlink(real),)
+        return {"dir": "a folder", "file": "a file"}.get(k, "nothing")
+
+    def readlink(self, real):
+        hit, t = self._over(real)
+        return t[1] if hit else os.readlink(real)
+
+    def read(self, real):
+        """The bytes of the file at real (not following a link)."""
+        hit, t = self._over(real)
+        if not hit:
+            with open(real, "rb") as f:
+                return f.read()
+        if not t or t[0] != "file":
+            raise OSError("not a file: %s" % (real,))
+        return t[1]
+
+    def text(self, real):
+        return self.read(real).decode("utf-8", "surrogateescape")
+
+    def listdir(self, real):
+        hit, t = self._over(real)
+        if hit:
+            return [n for n, _ in t[1]] if t and t[0] == "dir" else []
+        names = set(os.listdir(real))
+        for p, t in self.over.items():
+            if os.path.dirname(p) == real:
+                if t is None:
+                    names.discard(os.path.basename(p))
+                else:
+                    names.add(os.path.basename(p))
+        return sorted(names)
+
+    def tree(self, real):
+        """The tree at real, None if nothing is there."""
+        k = self.kind(real)
+        if k == "link":
+            return ("link", self.readlink(real))
+        if k == "file":
+            return ("file", self.read(real))
+        if k == "dir":
+            return ("dir", [(n, self.tree(os.path.join(real, n)))
+                            for n in self.listdir(real)])
+        return None
+
+    def same(self, a, b):
+        try:
+            ta = self.tree(a)
+            return ta is not None and ta == self.tree(b)
+        except OSError:
+            return False
+
+    def follow(self, real):
+        """real with its links followed (as _follow)."""
+        for _ in range(40):
+            if self.kind(real) != "link":
+                return real
+            t = self.readlink(real)
+            real = self.env.path(t) if os.path.isabs(t) else \
+                os.path.join(os.path.dirname(real), t)
+        raise OSError("too many levels of links: %s" % (real,))
+
+    def sha(self, real):
+        """sha256 of the file at real (links followed), None if none."""
+        try:
+            r = self.follow(real)
+            return sha256(self.read(r)) if self.kind(r) == "file" else None
+        except OSError:
+            return None
+
+
 class _Undo:
     def __init__(self, env, out, tools, dry_run):
         self.env, self.out, self.tools, self.dry_run = \
             env, out, tools, dry_run
+        self.v = _View(env)
         self.left = []
         self._left = set()
 
@@ -615,40 +721,72 @@ class _Undo:
             what = e.get("path") or e.get("dst") or repr(e)
             self.leave(what, "could not undo %s: %s" % (op, ex))
 
+    # what undo changes: on disk, or in a dry run laid over it
+
+    def _unlink(self, real):
+        if self.dry_run:
+            self.v.lay(real, None)
+        else:
+            os.unlink(real)
+
+    def _rmdir(self, real):
+        if self.dry_run:
+            self.v.lay(real, None)
+        else:
+            os.rmdir(real)
+
+    def _put(self, real, text):
+        if self.dry_run:
+            self.v.lay(real, ("file", _bytes(text)))
+        else:
+            _put(real, text)
+
     def _restore(self, path, backup):
         """Put backup back at path (whatever is there goes)."""
         real, breal = self.env.path(path), self.env.path(backup)
         self.say("restored %s" % (path,),
                  "would restore %s from %s" % (path, backup))
-        if not self.dry_run:
+        if self.dry_run:
+            self.v.lay(real, self.v.tree(breal))
+        else:
             if os.path.lexists(real):
                 _remove(real)
             _copy(breal, real)
 
+    def _move(self, rd, rs):
+        if self.dry_run:
+            self.v.lay(rs, self.v.tree(rd))
+            self.v.lay(rd, None)
+        else:
+            _makedirs(os.path.dirname(rs))
+            shutil.move(rd, rs)
+
+    # one per op
+
     def u_write(self, e):
         path, backup, sha = e["path"], e.get("backup"), e["sha"]
-        real = self.env.path(path)
-        there = os.path.lexists(real)
+        v, real = self.v, self.env.path(path)
+        kind = v.kind(real)
         if backup is None:
-            if not there:
+            if kind is None:
                 return
-            if _file_sha(self.env, real) == sha and not os.path.isdir(real):
+            # (a link there is the user's, whatever it points to)
+            if kind == "file" and v.sha(real) == sha:
                 self.say("removed %s" % (path,), "would remove %s" % (path,))
-                if not self.dry_run:
-                    os.unlink(real)
+                self._unlink(real)
             else:
                 self.leave(path, "changed since FreeTheBeam wrote it")
             return
         breal = self.env.path(backup)
-        if not os.path.lexists(breal):
+        if v.kind(breal) is None:
             self.leave(path, "its backup %s is gone" % (backup,))
-        elif there and _same(real, breal):
+        elif kind is not None and v.same(real, breal):
             # put back already (by a later change to it in that run, or an
             # undo before this one)
             pass
-        elif not there:
+        elif kind is None:
             self.leave(path, "gone; the one from before is in %s" % (backup,))
-        elif _file_sha(self.env, real) != sha or os.path.islink(real):
+        elif kind != "file" or v.sha(real) != sha:
             self.leave(path, "changed since FreeTheBeam wrote it; the one"
                        " from before is in %s" % (backup,))
         else:
@@ -656,31 +794,31 @@ class _Undo:
 
     def u_link(self, e):
         src, dst, backup = e["src"], e["dst"], e.get("backup")
-        real = self.env.path(dst)
-        if os.path.islink(real) and os.readlink(real) == src:
+        v, real = self.v, self.env.path(dst)
+        kind = v.kind(real)
+        if kind == "link" and v.readlink(real) == src:
             self.say("removed link %s" % (dst,),
                      "would remove link %s" % (dst,))
-            if not self.dry_run:
-                os.unlink(real)
-        elif os.path.lexists(real):
+            self._unlink(real)
+        elif kind is not None:
             # (the one from before, put back already: nothing to do)
-            if not (backup and _same(real, self.env.path(backup))):
+            if not (backup and v.same(real, self.env.path(backup))):
                 self.leave(dst, "not FreeTheBeam's link any more: %s"
-                           % (_kind(real),))
+                           % (v.what(real),))
             return
         if backup:
-            if os.path.lexists(self.env.path(backup)):
+            if v.kind(self.env.path(backup)) is not None:
                 self._restore(dst, backup)
             else:
                 self.leave(dst, "its backup %s is gone" % (backup,))
 
     def u_add_line(self, e):
         path, line, where = e["path"], e["line"], e.get("where", "end")
-        real = self.env.path(path)
-        if not os.path.lexists(real):
+        v, real = self.v, self.env.path(path)
+        if v.kind(real) is None:
             return
-        target = _follow(self.env, real)
-        text = _read_text(target)
+        target = v.follow(real)
+        text = v.text(target)
         if where == "include":
             new = klipcfg.remove_line(text, line)
         else:
@@ -688,22 +826,20 @@ class _Undo:
         if new != text:
             self.say("removed %s from %s" % (line, path),
                      "would remove %s from %s" % (line, path))
-            if not self.dry_run:
-                _put(target, new)
+            self._put(target, new)
         if e.get("new") and new == "":
             self.say("removed %s (empty)" % (path,),
                      "would remove %s (empty)" % (path,))
-            if not self.dry_run:
-                os.unlink(real)
+            self._unlink(real)
 
     def u_remove_line(self, e):
         path, line, where = e["path"], e["line"], e.get("where", "end")
-        real = self.env.path(path)
-        if not os.path.lexists(real):
+        v, real = self.v, self.env.path(path)
+        if v.kind(real) is None:
             self.leave(path, "gone: %s not put back" % (line,))
             return
-        target = _follow(self.env, real)
-        text = _read_text(target)
+        target = v.follow(real)
+        text = v.text(target)
         if sha256(text) == e["sha"]:
             tail = e["tail"]
             old = text[:e["at"]] + e["cut"] + text[len(text) - tail:]
@@ -717,8 +853,7 @@ class _Undo:
                 + line + eol
         self.say("put %s back into %s" % (line, path),
                  "would put %s back into %s" % (line, path))
-        if not self.dry_run:
-            _put(target, old)
+        self._put(target, old)
 
     def u_run(self, e):
         argv = e.get("undo")
@@ -743,46 +878,42 @@ class _Undo:
         if not e.get("new"):
             return
         path = e["path"]
-        real = self.env.path(path)
-        if os.path.islink(real) or not os.path.isdir(real):
+        v, real = self.v, self.env.path(path)
+        if v.kind(real) != "dir":
             return
-        if os.listdir(real):
+        if v.listdir(real):
             self.say("kept %s/ (not empty)" % (path,),
                      "would keep %s/ (not empty)" % (path,))
             return
         self.say("removed %s/" % (path,), "would remove %s/" % (path,))
-        if not self.dry_run:
-            os.rmdir(real)
+        self._rmdir(real)
 
     def u_remove(self, e):
         path, backup = e["path"], e.get("backup")
-        real = self.env.path(path)
         if backup is None:
             # made earlier in that run: the earlier action undoes it
             return
-        breal = self.env.path(backup)
-        if os.path.lexists(real):
+        v, real, breal = self.v, self.env.path(path), self.env.path(backup)
+        if v.kind(real) is not None:
             # (or it is the one from before, put back already)
-            if not _same(real, breal):
+            if not v.same(real, breal):
                 self.leave(path, "something is there again; the removed one"
                            " is in %s" % (backup,))
-        elif not os.path.lexists(breal):
+        elif v.kind(breal) is None:
             self.leave(path, "its backup %s is gone" % (backup,))
         else:
             self._restore(path, backup)
 
     def u_move(self, e):
         src, dst = e["src"], e["dst"]
-        rs, rd = self.env.path(src), self.env.path(dst)
-        if os.path.lexists(rd) and not os.path.lexists(rs):
+        v, rs, rd = self.v, self.env.path(src), self.env.path(dst)
+        if v.kind(rd) is not None and v.kind(rs) is None:
             self.say("moved %s back to %s" % (dst, src),
                      "would move %s back to %s" % (dst, src))
-            if not self.dry_run:
-                _makedirs(os.path.dirname(rs))
-                shutil.move(rd, rs)
-        elif os.path.lexists(rd):
+            self._move(rd, rs)
+        elif v.kind(rd) is not None:
             self.leave(dst, "not moved back: %s is there again" % (src,))
-        elif not os.path.lexists(rs):
+        elif v.kind(rs) is None:
             self.leave(src, "not moved back: %s is gone" % (dst,))
 
 

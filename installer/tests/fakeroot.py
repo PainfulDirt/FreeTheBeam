@@ -142,7 +142,8 @@ def pi(root, extra=None, usb=PI_USB):
 
 
 def snapshot(root):
-    """{relative path: content or "-> link"} of everything under root."""
+    """{relative path: content or "-> link"} of everything under root, and
+    {relative path + "/": "dir"} for each folder (an empty one counts)."""
     out = {}
     for d, dirs, files in os.walk(root):
         for n in dirs + files:
@@ -150,6 +151,8 @@ def snapshot(root):
             rel = os.path.relpath(p, root)
             if os.path.islink(p):
                 out[rel] = "-> " + os.readlink(p)
+            elif os.path.isdir(p):
+                out[rel + "/"] = "dir"
             elif os.path.isfile(p):
                 with open(p, "rb") as f:
                     out[rel] = f.read()

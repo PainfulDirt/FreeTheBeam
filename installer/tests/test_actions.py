@@ -88,10 +88,15 @@ class Base(unittest.TestCase):
             return f.read().splitlines()
 
     def snap(self):
-        """The tree without the backup folder."""
-        skip = os.path.relpath(self.real(FTB + "/backup"), self.root)
-        return {k: v for k, v in fakeroot.snapshot(self.root).items()
-                if k != skip and not k.startswith(skip + os.sep)}
+        """The tree without the backup folder (nor freethebeam/ itself
+        when it holds the backups: they made it)."""
+        ftb = os.path.relpath(self.real(FTB), self.root)
+        skip = ftb + "/backup"
+        snap = fakeroot.snapshot(self.root)
+        out = {k: v for k, v in snap.items() if not k.startswith(skip + "/")}
+        if skip + "/" in snap:
+            out.pop(ftb + "/", None)
+        return out
 
 
 class Links(Base):
@@ -488,6 +493,38 @@ class Record(Base):
         with open(self.real(FTB + "/copy.json")) as f:
             self.assertEqual(json.load(f), done)
 
+    def test_base_record_in_the_record_file(self):
+        # an upgrade after an install: the file on disk is the whole history
+        before = self.snap()
+        old = self.plan()
+        old.write(LIDAR_CFG, "[lidar]\nx_dir: 1\n")
+        old.add_line(EXCLUDE, "lidar.py")
+        base = json.loads(json.dumps(old.record))
+        rp = FTB + "/install-record.json"
+        p = self.plan(stamp="20261224-000000", prev_hashes=old.hashes,
+                      base_record=base, record_path=rp)
+
+        def on_disk():
+            with open(self.real(rp)) as f:
+                return json.load(f)
+        self.assertEqual(p.write(LIDAR_CFG, "[lidar]\nx_dir: -1\n"),
+                         "written")
+        self.assertEqual(on_disk(), base + p.record)
+        p.add_line(PRINTER, INCLUDE, where="include")
+        self.assertEqual(on_disk(), base + p.record)
+        # .record is this plan's own
+        self.assertEqual([e["op"] for e in p.record], ["write", "add_line"])
+        self.assertEqual(p.record[0]["path"], LIDAR_CFG)
+        p.save(FTB + "/copy.json")
+        with open(self.real(FTB + "/copy.json")) as f:
+            self.assertEqual(json.load(f), base + p.record)
+        # undoing the file takes back both runs
+        history = on_disk()
+        for n in (rp, FTB + "/copy.json"):
+            os.unlink(self.real(n))
+        self.assertEqual(self.undo(history), [])
+        self.assertEqual(self.snap(), before)
+
 
 class Undo(Base):
     EXTRA = {PLUGINS.lstrip("/") + "/lidar.py": "# another checkout\n"}
@@ -539,6 +576,11 @@ class Undo(Base):
                              "usr/data/printer_data/config/client.cfg"])
         with self.assertRaises(actions.PlanError):
             p.move(CFG + "/tuning.cfg", CFG + "/old/client.cfg")
+        # a dry run first: the folder is empty once the file is back
+        now = fakeroot.snapshot(self.root)
+        self.assertEqual(self.undo(p.record, dry_run=True), [])
+        self.assertIn("would remove %s/old/" % (CFG,), self.lines)
+        self.assertEqual(fakeroot.snapshot(self.root), now)
         self.assertEqual(self.undo(p.record), [])
         self.assertEqual(self.snap(), before)
         self.assertFalse(os.path.exists(self.real(CFG + "/old")))
@@ -568,6 +610,61 @@ class Undo(Base):
                             for x in left), left)
         self.assertEqual(os.readlink(self.real(PLUGINS + "/lidar_checks.py")),
                          "/elsewhere")
+
+    def test_dry_run_undo_of_install_and_upgrade(self):
+        other = os.path.join(self.repo, "other", "lidar_checks.py")
+        os.makedirs(os.path.dirname(other))
+        with open(other, "w") as f:
+            f.write("# another checkout\n")
+        old = self.plan()
+        old.write(LIDAR_CFG, "[lidar]\nx_dir: 1\n")
+        old.write(FTB + "/macros.cfg", "[gcode_macro A]\n")
+        old.write(FTB + "/sub/deeper/x.cfg", "[x]\n")
+        old.write(CFG + "/moonraker.conf", "ours 1\n", managed=False)
+        old.link(self.src["lidar_checks.py"], PLUGINS + "/lidar_checks.py")
+        old.add_line(EXCLUDE, "lidar.py")
+        old.add_line(ASVC, "lidar-direct")
+        up = self.plan(stamp="20261224-000000", prev_hashes=old.hashes)
+        self.assertEqual(up.write(LIDAR_CFG, "[lidar]\nx_dir: -1\n"),
+                         "written")
+        # twice in one run
+        up.write(CFG + "/moonraker.conf", "ours 2\n", managed=False)
+        up.write(CFG + "/moonraker.conf", "ours 3\n", managed=False)
+        up.link(other, PLUGINS + "/lidar_checks.py", replace=True)
+        up.link(self.src["lidar.py"], PLUGINS + "/lidar.py", replace=True)
+        up.add_line(EXCLUDE, "lidar_checks.py")
+        up.add_line(ASVC, "lidar-helper")
+        # the user's own edit: the one thing an undo leaves
+        self.put(FTB + "/macros.cfg", "[gcode_macro A]\n# mine\n")
+        history = json.loads(json.dumps(old.record + up.record))
+        before = fakeroot.snapshot(self.root)
+        del self.lines[:]
+        dry = self.undo(history, dry_run=True)
+        self.assertEqual(fakeroot.snapshot(self.root), before)
+        # a new file emptied on the way is gone at the end, and so are
+        # the folders emptied on the way
+        self.assertIn("would remove %s (empty)" % (ASVC,), self.lines)
+        self.assertIn("would remove %s/sub/" % (FTB,), self.lines)
+        real = self.undo(history)
+        self.assertEqual(dry, real)
+        self.assertEqual(len(real), 1)
+        self.assertTrue(real[0].startswith(FTB + "/macros.cfg"), real)
+        self.assertFalse(os.path.exists(self.real(ASVC)))
+
+    def test_undo_leaves_a_link_in_place_of_a_new_file(self):
+        p = self.plan()
+        p.write(LIDAR_CFG, "[lidar]\n")
+        # the user keeps the file in their own repo now, same content
+        self.put("/usr/data/cfgrepo/lidar.cfg", "[lidar]\n")
+        os.unlink(self.real(LIDAR_CFG))
+        os.symlink("/usr/data/cfgrepo/lidar.cfg", self.real(LIDAR_CFG))
+        left = self.undo(p.record)
+        self.assertEqual(len(left), 1)
+        self.assertTrue(left[0].startswith(LIDAR_CFG), left)
+        self.assertEqual(os.readlink(self.real(LIDAR_CFG)),
+                         "/usr/data/cfgrepo/lidar.cfg")
+        self.assertEqual(self.read("/usr/data/cfgrepo/lidar.cfg"),
+                         "[lidar]\n")
 
     def test_undo_tolerates_missing_files(self):
         p = self.plan()
