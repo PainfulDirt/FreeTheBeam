@@ -317,3 +317,30 @@ def plate_mismatch(exposure, learned, factor=4.0):
             or learned <= 0:
         return False
     return max(exposure / learned, learned / exposure) >= factor
+
+
+# --- LiDAR glass soak (FL3) --------------------------------------------------
+def soak_change(prev, cur):
+    """How much the bed moved between two checks, in mm: the largest change
+    of a spot relative to the first (home) spot, max over k >= 1 of
+    |(cur[k] - cur[0]) - (prev[k] - prev[0])|; the bed rising or falling as
+    a whole (and the LiDAR's own drift) cancels. Spots without a reading
+    (None) in either check are left out; None when nothing is left to
+    compare (or the home spot has no reading)."""
+    if not prev or not cur or len(prev) != len(cur) or \
+            not (_num(prev[0]) and _num(cur[0])):
+        return None
+    worst = None
+    for k in range(1, len(cur)):
+        if _num(prev[k]) and _num(cur[k]):
+            d = abs((cur[k] - cur[0]) - (prev[k] - prev[0]))
+            worst = d if worst is None or d > worst else worst
+    return worst
+
+
+def soak_settled(history, threshold=0.012, needed=2):
+    """True when the last `needed` changes (soak_change, oldest first) are
+    all below threshold; an unknown change (None) is not settled."""
+    if needed < 1 or len(history) < needed:
+        return False
+    return all(_num(c) and c < threshold for c in history[-needed:])

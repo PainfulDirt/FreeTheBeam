@@ -151,6 +151,16 @@ class SwitchesWithoutPins(unittest.TestCase):
                                 {"sw_plate_check": 1}, x=0, y0=0, y1=0,
                                 state="standby"), [])
 
+    def test_soak_hook(self):
+        self.assertEqual(render("gcode_macro _LIDAR_SOAK", {}, options=""),
+                         [])
+        out = render("gcode_macro _LIDAR_SOAK", {"sw_lidar_soak": 1},
+                     options="")
+        self.assertEqual(out, ["LIDAR_SOAK"])
+        out = render("gcode_macro _LIDAR_SOAK", {}, options="INTERVAL=30",
+                     pins={"LiDAR_Soak": 1.0})
+        self.assertEqual(out, ["LIDAR_SOAK INTERVAL=30"])
+
     def test_action_switch_is_restored(self):
         c = configparser.RawConfigParser(strict=False)
         c.read(CFG)

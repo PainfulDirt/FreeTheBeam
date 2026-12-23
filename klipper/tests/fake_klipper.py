@@ -102,6 +102,7 @@ def make_lidar(axis_min=(-2.0, -2.0), axis_max=(306.5, 306.0),
     L.preflight, L.job_ctx, L.job_ctx_time = None, {}, None
     L.plate_clear, L.notify_macro = None, "_NOTIFY"
     L.corrmap_applied = None
+    L.soak_failed, L.soak_fallback = None, ""
     for k, v in attrs.items():
         setattr(L, k, v)
     objs["_looked_up"] = looked_up

@@ -113,6 +113,18 @@ calibration after hardware changes.
   `MESH_BENCHMARK`: every method on one area, judged by a grid of nozzle
   touches, with a JSON + HTML report on the helper (`benchmarks/`).
 
+## Bed soak
+
+A heated bed keeps moving after it reaches its temperature. On the
+development K1 Max's glass plate the corners moved against the centre for
+several minutes. `LIDAR_SOAK` (switch `LiDAR_Soak`, hook `_LIDAR_SOAK`, off
+by default) waits until the Z home spot and the four mesh-area corners stop
+moving against each other: a check every 40 s, done after two checks in a
+row under 0.012 mm (at most 18 checks). A drift that moves all spots alike,
+such as the LiDAR warming up, cancels out. Home Z after it. When the LiDAR
+can't soak, `soak_fallback_gcode` in `[lidar]` runs your own soak instead.
+See [commands.md](commands.md).
+
 ## Limitations
 
 - Needs the helper service; the printer alone is too slow for it.

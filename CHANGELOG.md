@@ -27,6 +27,14 @@ helper service, bridge, camera) and new checks around the print.
   every LiDAR mesh of a print (cells seen in 3 prints, mean removed, at
   most ±0.05 mm a cell). A print whose mesh had the map taken off folds the
   error plus the applied map, so the map converges to the whole error.
+- **`LIDAR_SOAK`**: waits until a heated bed stops moving, watching the Z
+  home spot and the mesh area's corners with the laser every 40 s until
+  they moved less than 0.012 mm against each other twice in a row (a drift
+  of all spots alike cancels). For beds that keep moving after they reach
+  temperature (the development K1 Max's glass plate). New `LiDAR_Soak`
+  switch (off) and hook `_LIDAR_SOAK`; when the LiDAR can't soak,
+  `soak_fallback_gcode` in `[lidar]` runs (e.g. your own probe soak), else
+  only `printer.lidar.soak_failed` is set.
 - **`LIDAR_PLATE_CHECK`**: looks for something lying on the plate in this
   print's LiDAR scans (mesh, bare-plate scan: no extra scan), a bump over
   0.10 mm across two 1 mm groups or two rows. With the new `Plate_Check`
@@ -38,7 +46,8 @@ helper service, bridge, camera) and new checks around the print.
 - `notify_macro` in `[lidar]` (default `_NOTIFY`): your own macro, called as
   `<macro> MSG="..." LEVEL=info|warn|error` for LiDAR warnings, e.g. a
   failed pre-flight; nothing happens when the macro doesn't exist.
-- Status fields `preflight_ok`, `preflight_reason`, `plate_clear`.
+- Status fields `preflight_ok`, `preflight_reason`, `plate_clear`,
+  `soak_failed`.
 - Helper: `trend_log` keeps one JSON line per pre-flight and print check in
   `trend/<kind>.jsonl` in the data folder (a record at most 16 kB, a file
   at most 1 MB: the oldest half goes).

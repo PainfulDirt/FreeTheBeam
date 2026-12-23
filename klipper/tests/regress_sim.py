@@ -340,6 +340,7 @@ def build(data_dir):
     L.preflight, L.job_ctx, L.job_ctx_time = None, {}, None
     L.plate_clear, L.notify_macro = None, "_NOTIFY"
     L.corrmap_applied = None
+    L.soak_failed, L.soak_fallback = None, ""
     L.data_dir = data_dir
     queue = []
 

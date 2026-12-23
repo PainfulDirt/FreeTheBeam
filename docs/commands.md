@@ -54,6 +54,7 @@ Optional LiDAR steps around a print. The hooks that run them are in
 | Command | What it does | Needs |
 |---|---|---|
 | `LIDAR_PREFLIGHT [PLATE=] [FILAMENT_NAME=] [FILAMENT_TYPE=] [FIRST_LAYER_HEIGHT=] [NOZZLE=]` | Checks the LiDAR before a print, in this order: the service answers a ping (3 s), the module answers with a temperature of 5-80 °C, and when homed: the laser over `zero_reference_position` (without one: the centre of the laser's area) at `scan_z`, the module's self test, and the laser line at least 80% seen at the job's exposure (points / 1520). A move the travel or a keep-out zone refuses is skipped, not failed. Never raises: the result is `printer.lidar.preflight_ok` / `preflight_reason` for 3 h; `_LIDAR_PREFLIGHT` and the other hooks skip their LiDAR steps when it is False (the mesh uses the probe). A failure also calls the notify macro (`notify_macro`). Keeps the parameters as the print's job context (plate for later steps; `PLATE=` else `lidar_plate`). Each run is a record for the trend page (`trend_log`). | |
+| `LIDAR_SOAK [BED_TEMP=] [SPOTS="x,y;..."] [INTERVAL=40] [THRESHOLD=0.012] [SETTLED=2] [MAX_CHECKS=18] [FALLBACK=0]` | Waits until a heated bed stops moving: the laser at `scan_z` over the Z home spot (`zero_reference_position`, else the laser area's centre) and the mesh area's corners inset 15/10 mm (`[bed_mesh]` mesh_min/mesh_max, else the laser's area), or `SPOTS=` (the first one the home spot), 5 frames each, a check every `INTERVAL` s (at most 600). A check's change is the largest movement of a spot against the home spot (a drift of all spots alike cancels); `SETTLED` checks in a row under `THRESHOLD` mm end it, else `MAX_CHECKS` (at most 60). `BED_TEMP=` heats with M190 first. Corners the travel or a keep-out zone refuses are left out. When the LiDAR can't soak (pre-flight failed, the home spot refused or not homed, no points at it, an error) `soak_fallback_gcode` runs instead, or with `FALLBACK=0` / without it only `printer.lidar.soak_failed` is set. Never raises. Each check is a trend record. | homed |
 | `LIDAR_PLATE_CHECK [PLATE=] [THRESHOLD=0.10] [ABORT=1]` | Something lying on the plate, from this job's LiDAR scans (the mesh's and the first-layer check's bare-plate scans; no new scan): per scan row a straight line is fitted, and two neighbouring 1 mm groups more than `THRESHOLD` mm (0.03-1.0) above it, or one with a neighbour in the next row, count as debris (a dent never does). Debris in a print: a pause, or with `ABORT=1` (`_LIDAR_PRINT_SCAN` in START_PRINT) a command error that stops START_PRINT; it also calls the notify macro. Clear: one console line. It also compares the laser exposure this job needed with the one learned for the plate (`PLATE=`, else the job's / `LIDAR_PLATE`'s): 4x more or less says "a different plate on the bed?"; a clear check updates the learned value (`lidar_plate_refl`, a geometric mean weighted 0.7 old / 0.3 new). Skipped (one line, never an error) without a service, after a failed pre-flight, or without LiDAR scans in this job. Sets `printer.lidar.plate_clear`. | service |
 
 ## Filament card (`filament_store.py`)
@@ -99,7 +100,7 @@ plugin (exact keys, and the old keys on 0.4, only).
 | `MESH_BENCHMARK_RUN [BED_TEMP=70] [SOAK=10]` | heat, soak, `MESH_BENCHMARK` |
 | `LIDAR_PA_CALIBRATION [METHOD=IR\|LIDAR\|BOTH]`, `LIDAR_FLOW_CALIBRATION [METHOD=BOTH\|IR\|LIDAR]`, `LIDAR_OFFSET_CALIBRATION`, `CREALITY_PA_TEST` | the calibration prints with default temperatures (PA/flow: FILAMENT_NAME defaults to the last printed filament; replace 0.4.0's `LIDAR_PA_FLOW_CALIBRATION`) |
 | `_LIDAR_SWITCHES` (+ restore/save delayed G-code) | keeps the switches across restarts |
-| `_LIDAR_PRINT_START`, `_LIDAR_PREFLIGHT`, `_LIDAR_START_PRINT_MESH`, `_LIDAR_PRINT_SCAN`, `_FIRST_LAYER_AFTER`, `_LIDAR_PRINT_END`, `_LIDAR_PRINT_CANCEL` | hooks for your START_PRINT, layer change, END_PRINT and CANCEL_PRINT (`_LIDAR_PREFLIGHT {rawparams}`: `LIDAR_PREFLIGHT` when a LiDAR switch in its `variable_switches` is on) |
+| `_LIDAR_PRINT_START`, `_LIDAR_PREFLIGHT`, `_LIDAR_SOAK`, `_LIDAR_START_PRINT_MESH`, `_LIDAR_PRINT_SCAN`, `_FIRST_LAYER_AFTER`, `_LIDAR_PRINT_END`, `_LIDAR_PRINT_CANCEL` | hooks for your START_PRINT, layer change, END_PRINT and CANCEL_PRINT (`_LIDAR_PREFLIGHT {rawparams}`: `LIDAR_PREFLIGHT` when a LiDAR switch in its `variable_switches` is on) |
 | `_FIRST_LAYER_OFFSET`, `_LIDAR_FLOW_APPLY` | 0.5's hooks, now wrappers of `FILAMENT_APPLY` |
 
 ## `[lidar]` options
@@ -122,6 +123,7 @@ Full list with comments: [`config/generic.cfg`](../config/generic.cfg).
 | `data_dir`, `gcode_dir` | next to `[virtual_sdcard] path` | where scans and generated test prints go |
 | `dwell_settle`, `dwell_margin` | 0.05, 0.015 | dwell scan timing (K1 Max: 0.03, 0.01) |
 | `camera` | True when `x_dir` is -1 | camera calibrations with the helper ([camera.md](camera.md)); the analysis assumes the K1 Max mounting |
+| `soak_fallback_gcode` | none | G-code `LIDAR_SOAK` runs when the LiDAR can't soak, e.g. your own probe soak (not the macro that calls `LIDAR_SOAK`) |
 | `notify_macro` | `_NOTIFY` | your own macro for warnings, e.g. a phone notification: called as `<macro> MSG="..." LEVEL=info\|warn\|error` only when it exists; empty = never |
 
 ## Status (`printer.lidar`)
@@ -132,6 +134,7 @@ Full list with comments: [`config/generic.cfg`](../config/generic.cfg).
 | `first_layer_armed` | a first-layer check waits for layer 2 |
 | `preflight_ok` | `LIDAR_PREFLIGHT` in the last 3 h: True / False; None: not run (blocks nothing) |
 | `preflight_reason` | why it failed, else empty |
+| `soak_failed` | `LIDAR_SOAK`: True when the LiDAR could not soak, False when it did; None until it runs |
 | `plate_clear` | `LIDAR_PLATE_CHECK`'s last verdict: True clear, False debris; None until it runs or when it was skipped |
 
 ## Saved variables (`variables.cfg`)
@@ -149,7 +152,7 @@ Full list with comments: [`config/generic.cfg`](../config/generic.cfg).
 | `last_filament_name` | `FILAMENT_APPLY` (default filament of the LiDAR calibrations; the full key `<name>\|<nozzle>`) |
 | `nozzle_diameter` | you (`SAVE_VARIABLE VARIABLE=nozzle_diameter VALUE=0.6`): the nozzle when `FILAMENT_APPLY` gets no `NOZZLE=` (else 0.4); read, never written |
 | `filament_alias` | `FILAMENT_ALIAS` |
-| `sw_first_layer_check`, `sw_first_layer_learn`, `sw_first_layer_action`, `sw_lidar_mesh`, `sw_plate_check` | the switches (`_LIDAR_SWITCHES`; read directly without output pins) |
+| `sw_first_layer_check`, `sw_first_layer_learn`, `sw_first_layer_action`, `sw_lidar_mesh`, `sw_plate_check`, `sw_lidar_soak` | the switches (`_LIDAR_SWITCHES`; read directly without output pins) |
 | `lidar_stream_mode` | `LIDAR_STREAM_MODE` |
 | `sw_lidar_camera` | the `LiDAR_Camera` switch |
 | `fl_zoffset` | the first-layer check with `First_Layer_Learn` on |
