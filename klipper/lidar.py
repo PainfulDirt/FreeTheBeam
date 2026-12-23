@@ -3159,7 +3159,7 @@ class Lidar:
         return len(ys), self.reactor.monotonic() - start
 
     def _scan_dwell(self, name, x, y0, y1, step, z, level=None, debug=None,
-                    path=None, speed=None):
+                    path=None, speed=None, job=None):
         """Stop at every row, with the rows locked to the LiDAR's frames.
 
         Frames are requested back-to-back: the next request goes out the
@@ -3177,6 +3177,8 @@ class Lidar:
         path: [(x, y)] laser positions instead of the strip at x from y0 to
         y1, one frame per point, moving in X and Y between them (sparse bed
         meshes); a missed point stays empty. speed: mm/s between rows.
+        job: the PA/flow calibration job, sent with "begin" so the service
+        ties the scan's raw file to it (L12).
         """
         toolhead = self.printer.lookup_object("toolhead")
         mcu = self.printer.lookup_object("mcu")
@@ -3247,6 +3249,10 @@ class Lidar:
             req = {"cmd": "begin", "name": name, "x": x, "z": z,
                    "x_dir": self.x_dir, "x_offset": xo, "y_offset": yo,
                    "captures": 1, "level": level}
+            if job is not None:
+                # the calibration job: the service ties the scan's raw file
+                # to it (L12)
+                req["job"] = job
             if path is None:
                 req["grid"] = [y0, y1, step]
             else:
@@ -6702,7 +6708,7 @@ class Lidar:
     def _pf_strips(self, t, suffix=""):
         for s in t.get("strips") or []:
             self._scan_dwell(s["name"] + suffix, s["x"], s["y0"], s["y1"],
-                             0.4, 3.0)
+                             0.4, 3.0, job=t.get("job"))
 
     def cmd_LIDAR_PA_FLOW_STEP(self, gcmd):
         t = self._pf_job(gcmd)
@@ -6726,7 +6732,7 @@ class Lidar:
             if t["lidar_pa"]:
                 s = t["pa_strip"]
                 self._scan_dwell("pf_pa_base", s["x"], s["y0"], s["y1"], 0.4,
-                                 3.0)
+                                 3.0, job=t.get("job"))
             self._pf_strips(t)
             self.gcode.respond_info(
                 "LiDAR calibration: exposure %d (%s), plate %.0f -> photos at"
@@ -6743,7 +6749,7 @@ class Lidar:
             if t.get("lidar_pa"):
                 s = t["pa_strip"]
                 self._scan_dwell("pf_pa_scan", s["x"], s["y0"], s["y1"], 0.4,
-                                 3.0)
+                                 3.0, job=t.get("job"))
             self._pf_strips(t, "_after")
         elif step == "ANALYZE":
             try:

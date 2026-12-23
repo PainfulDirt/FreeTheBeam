@@ -38,6 +38,12 @@ helper service, bridge, camera) and new checks around the print.
   (the name becomes a file name in the data folder).
 - An optional keep-out plugin is asked through `check_segment(p0, p1)`
   when it has one (the older `_blocked(a, b)` still works).
+- Helper: the `SKEW_SCAN` strips it keeps until `SKEW_CALIBRATE` are
+  bounded (at most 2000 rows in a set and 4 sets, rows as float32: ~2.3 kB
+  instead of ~18 kB a row).
+- Helper: the LiDAR flow-band check reads only band files written for its
+  own calibration job (`job` in the raw file's header); after a helper
+  restart it could analyse another job's files.
 
 ### Upgrading
 - New module `klipper/lidar_checks.py`, imported by `lidar.py`: link it

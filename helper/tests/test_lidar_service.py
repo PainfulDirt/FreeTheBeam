@@ -1,0 +1,251 @@
+"""LiDAR service (helper/lidar_service.py): bounded SKEW_SCAN memory (L3)
+and the flow-band files tied to their calibration job (L12). Ported from
+the development K1 Max's tests (2026-12-21). Run from the repo root:
+
+    python3 -m unittest discover -s helper/tests -p 'test_lidar_service.py'
+"""
+import array
+import json
+import os
+import shutil
+import sys
+import tempfile
+import unittest
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+# the service, lidar.py, and the plugin fixture (klipper/tests)
+sys.path[:0] = [os.path.join(HERE, ".."),
+                os.path.join(HERE, "..", "..", "klipper"),
+                os.path.join(HERE, "..", "..", "klipper", "tests")]
+import lidar  # noqa: E402
+from lidar_service import Service  # noqa: E402
+
+
+class FakeMw:
+    """cx_ai_middleware: every call answers {} and is recorded."""
+
+    def __init__(self):
+        self.calls = []
+
+    def call(self, msg, timeout=15.0):
+        self.calls.append(msg)
+        return {}
+
+
+def _row(d=30.0):
+    return array.array("f", [d]) * lidar.NBINS
+
+
+def _scan(x=100.0, ys=(50.0,), rows=None):
+    """An ended scan as the service keeps it."""
+    rows = rows if rows is not None else [_row() for _ in ys]
+    return {"x": x, "z": 3.0, "x_dir": -1.0, "ys": list(ys), "rows": rows,
+            "raw": None, "gen": 0, "job": None}
+
+
+def _rectangle_strips():
+    """Three dwell strips over a 1 mm high, 20 x 20 mm part at X100-120
+    Y50-70 (plate 30 mm away, top 29 mm), rows 0.4 mm apart."""
+    strips = []
+    ys = [round(40.0 + 0.4 * i, 4) for i in range(101)]
+    for sx in (96.0, 110.0, 124.0):
+        rows = []
+        for y in ys:
+            r = []
+            for b in range(lidar.NBINS):
+                x = sx - lidar.bin_center(b)        # x_dir -1
+                top = 100.0 <= x <= 120.0 and 50.0 <= y <= 70.0
+                r.append(29.0 if top else 30.0)
+            rows.append(r)
+        strips.append((sx, ys, rows))
+    return strips
+
+
+class _ServiceCase(unittest.TestCase):
+    profile = "helper"
+
+    def setUp(self):
+        self.dir = tempfile.mkdtemp(prefix="lidar_svc_test_")
+        self.addCleanup(shutil.rmtree, self.dir, True)
+        self.mw = FakeMw()
+        self.svc = Service(mw=self.mw, data_dir=self.dir,
+                           profile=self.profile)
+
+
+class TestSkewMemory(_ServiceCase):
+    """SKEW_SCAN rows as float32 arrays, rows and sets capped (L3)."""
+
+    def _strip(self, sk, scan="s", first=False):
+        return self.svc.handle({"cmd": "skew_strip", "sk": sk, "scan": scan,
+                                "first": first})
+
+    def test_skew_rows_stored_as_float_arrays(self):
+        self.svc.scans["s"] = _scan(ys=(50.0, 50.4),
+                                    rows=[list(_row()), _row()])
+        self.assertTrue(self._strip("sk1", first=True)["ok"])
+        self.assertTrue(self._strip("sk1")["ok"])
+        strips = self.svc.skew["sk1"]
+        self.assertEqual(len(strips), 2)
+        for x, ys, rows in strips:
+            self.assertEqual(len(rows), 2)
+            for r in rows:
+                self.assertIsInstance(r, array.array)
+                self.assertEqual(r.typecode, "f")
+                self.assertEqual(len(r), lidar.NBINS)
+
+    def test_skew_rows_capped(self):
+        self.assertEqual(Service.SKEW_MAX_ROWS, 2000)
+        self.svc.scans["big"] = _scan(ys=[50.0 + 0.1 * i
+                                          for i in range(1500)],
+                                      rows=[_row()] * 1500)
+        self.assertTrue(self._strip("sk1", scan="big", first=True)["ok"])
+        res = self._strip("sk1", scan="big")
+        self.assertFalse(res["ok"])
+        self.assertIn("too many rows", res["error"])
+        # the set is dropped: nothing left to analyse
+        self.assertNotIn("sk1", self.svc.skew)
+
+    def test_skew_rows_capped_single_strip(self):
+        self.svc.scans["big"] = _scan(ys=[50.0 + 0.1 * i
+                                          for i in range(2001)],
+                                      rows=[_row()] * 2001)
+        res = self._strip("sk1", scan="big", first=True)
+        self.assertFalse(res["ok"])
+        self.assertIn("too many rows", res["error"])
+
+    def test_skew_sets_capped(self):
+        self.assertEqual(Service.SKEW_MAX_SETS, 4)
+        self.svc.scans["s"] = _scan()
+        for i in range(5):
+            self.assertTrue(self._strip("sk%d" % i, first=True)["ok"])
+        self.assertEqual(sorted(self.svc.skew), ["sk1", "sk2", "sk3", "sk4"])
+        # more strips of a set that is already here do not evict
+        self.assertTrue(self._strip("sk2")["ok"])
+        self.assertEqual(len(self.svc.skew), 4)
+        self.assertEqual(len(self.svc.skew["sk2"]), 2)
+
+    def test_skew_measure_accepts_arrays(self):
+        strips = _rectangle_strips()
+        arrays = [(sx, ys, [array.array("f", r) for r in rows])
+                  for sx, ys, rows in strips]
+        want = lidar.skew_measure(strips, -1.0)
+        self.assertEqual(lidar.skew_measure(arrays, -1.0), want)
+        # and through the service (skew_strip, skew_analyze)
+        for i, (sx, ys, rows) in enumerate(arrays):
+            self.svc.scans["r%d" % i] = _scan(x=sx, ys=ys, rows=rows)
+            self.assertTrue(self._strip("rect", scan="r%d" % i,
+                                        first=(i == 0))["ok"])
+        res = self.svc.handle({"cmd": "skew_analyze", "sk": "rect",
+                               "x_dir": -1.0})
+        self.assertTrue(res["ok"])
+        self.assertEqual(res["result"], want)
+
+
+def _write_raw(data_dir, name, hdr, rows=()):
+    with open(os.path.join(data_dir, name + ".raw.jsonl"), "w") as f:
+        f.write(json.dumps(hdr) + "\n")
+        for r in rows:
+            f.write(json.dumps(r) + "\n")
+
+
+_TEST = {"strips": [{"name": "pf_band1", "x": 100.0}],
+         "flow": {"bands": [{"name": "B1", "flow": 1.0}]}}
+
+
+class TestBandJob(_ServiceCase):
+    """The flow check reads only band files of its own job (L12)."""
+
+    def test_begin_writes_job_into_raw_header(self):
+        self.svc.handle({"cmd": "begin", "name": "pf_band1", "x": 100.0,
+                         "z": 3.0, "x_dir": -1.0, "x_offset": -36.0,
+                         "y_offset": -21.2, "job": "A"})
+        self.svc.handle({"cmd": "end", "name": "pf_band1"})
+        with open(os.path.join(self.dir, "pf_band1.raw.jsonl")) as f:
+            hdr = json.loads(f.readline())
+        self.assertEqual(hdr["job"], "A")
+        self.assertEqual(hdr["x"], 100.0)
+
+    def test_begin_without_job_writes_none(self):
+        self.svc.handle({"cmd": "begin", "name": "m1", "x": 100.0,
+                         "z": 3.0, "x_dir": -1.0, "x_offset": -36.0,
+                         "y_offset": -21.2})
+        self.svc.handle({"cmd": "end", "name": "m1"})
+        with open(os.path.join(self.dir, "m1.raw.jsonl")) as f:
+            self.assertIsNone(json.loads(f.readline())["job"])
+
+    def test_bands_other_job_refused(self):
+        # files left by job A (the service restarted since: nothing in
+        # memory), analysed for job B
+        hdr = {"x": 100.0, "z": 3.0, "x_dir": -1.0, "x_offset": -36.0,
+               "y_offset": -21.2, "job": "A"}
+        _write_raw(self.dir, "pf_band1", hdr)
+        _write_raw(self.dir, "pf_band1_after", hdr)
+        res = self.svc._bands_lidar(_TEST, "B")
+        self.assertFalse(res["ok"])
+        self.assertIn("another job", res["reason"])
+
+    def test_bands_file_without_job_refused(self):
+        hdr = {"x": 100.0, "z": 3.0, "x_dir": -1.0, "x_offset": -36.0,
+               "y_offset": -21.2}
+        _write_raw(self.dir, "pf_band1", hdr)
+        _write_raw(self.dir, "pf_band1_after", hdr)
+        res = self.svc._bands_lidar(_TEST, "B")
+        self.assertFalse(res["ok"])
+        self.assertIn("another job", res["reason"])
+
+    def test_bands_missing_file(self):
+        res = self.svc._bands_lidar(_TEST, "B")
+        self.assertFalse(res["ok"])
+        self.assertIn("missing", res["reason"])
+
+
+class TestBandJobLocal(_ServiceCase):
+    profile = "printer"
+
+    def test_bands_printer_profile_needs_a_helper(self):
+        res = self.svc._bands_lidar(_TEST, "B")
+        self.assertFalse(res["ok"])
+        self.assertEqual(res["reason"],
+                         "flow check needs a helper computer (raw captures)")
+
+
+class TestScanDwellJob(unittest.TestCase):
+    """lidar.py sends the calibration job with the band and PA strips, so
+    the service can tie their files to it."""
+
+    def test_pf_strips_send_job(self):
+        from lidar_fixture import Recorder, make_lidar
+        lx, printer = make_lidar()
+        lx._scan_dwell = Recorder(result=(0, 0.0, 0))
+        lx._pf_strips({"job": "J1", "strips": [
+            {"name": "pf_band1", "x": 100.0, "y0": 50.0, "y1": 60.0}]},
+            "_after")
+        args, kwargs = lx._scan_dwell.calls[0]
+        self.assertEqual(args[0], "pf_band1_after")
+        self.assertEqual(kwargs.get("job"), "J1")
+
+    def test_scan_dwell_begin_carries_job(self):
+        from lidar_fixture import Recorder, command_error, make_lidar
+        lx, printer = make_lidar()
+        printer.add_object("mcu", object())
+        lx._toolhead_trapq = lambda: None
+        lx._job_exposure = lambda: None
+
+        def svc(req, timeout=30.0):
+            if req.get("cmd") == "begin":
+                raise command_error("stop here")
+            return {"ok": True}
+        lx._svc = Recorder(fn=svc)
+        for job in ("J1", None):
+            with self.assertRaises(command_error):
+                lx._scan_dwell("s", 100.0, 50.0, 60.0, 1.0, 3.0, job=job)
+            begin = [c[0][0] for c in lx._svc.calls
+                     if c[0][0].get("cmd") == "begin"][-1]
+            if job is None:
+                self.assertNotIn("job", begin)
+            else:
+                self.assertEqual(begin["job"], job)
+
+
+if __name__ == "__main__":
+    unittest.main()

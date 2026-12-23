@@ -203,6 +203,11 @@ class Service:
     # ~0.75 MB); one PA+flow calibration print makes 14, and the scans of
     # the running calibration job (pf_*) are never evicted
     KEEP_SCANS = 16
+    # SKEW_SCAN strips kept until skew_analyze (L3): rows as float32
+    # (580 bins: 2.3 kB a row, a list of floats was ~18 kB), at most
+    # SKEW_MAX_ROWS rows in one set and SKEW_MAX_SETS sets (oldest dropped)
+    SKEW_MAX_ROWS = 2000
+    SKEW_MAX_SETS = 4
 
     def __init__(self, mw, data_dir, profile="helper"):
         self.mw = mw
@@ -315,8 +320,12 @@ class Service:
             raw = open(os.path.join(self.data_dir, name + ".raw.jsonl"),
                        "w") if self.raw_files else _NullRaw()
             try:
-                raw.write(json.dumps({k: req[k] for k in (
-                    "x", "z", "x_dir", "x_offset", "y_offset")}) + "\n")
+                hdr = {k: req[k] for k in (
+                    "x", "z", "x_dir", "x_offset", "y_offset")}
+                # the calibration job the scan belongs to (L12: a band file
+                # left by another job is never analysed as this one's)
+                hdr["job"] = req.get("job")
+                raw.write(json.dumps(hdr) + "\n")
                 self.laser(True, req.get("level", 0))
             except BaseException:
                 raw.close()
@@ -518,10 +527,22 @@ class Service:
             if scan is None:
                 return {"ok": False, "error": "scan %s not here" % (
                     req["scan"],)}
+            sk = req["sk"]
             if req.get("first"):
-                self.skew[req["sk"]] = []
-            self.skew.setdefault(req["sk"], []).append(
-                (scan["x"], list(scan["ys"]), [list(r) for r in scan["rows"]]))
+                self.skew.pop(sk, None)
+            if sk not in self.skew:
+                # a new set: the oldest ones go (memory, L3)
+                while len(self.skew) >= self.SKEW_MAX_SETS:
+                    self.skew.pop(next(iter(self.skew)))
+                self.skew[sk] = []
+            strips = self.skew[sk]
+            n = sum(len(st[1]) for st in strips) + len(scan["ys"])
+            if n > self.SKEW_MAX_ROWS:
+                self.skew.pop(sk, None)
+                return {"ok": False, "error": "skew scan %s: too many rows"
+                        " (%d, at most %d)" % (sk, n, self.SKEW_MAX_ROWS)}
+            strips.append((scan["x"], list(scan["ys"]),
+                           [array.array("f", r) for r in scan["rows"]]))
             return {"ok": True}
         if cmd == "skew_analyze":
             strips = self.skew.pop(req["sk"], None)
@@ -816,7 +837,21 @@ class Service:
                             flow=b["flow"]))
         return lb.pick_camera(out)
 
+    def _raw_job(self, name):
+        """The calibration job in a raw file's header (None: none written,
+        an old file), without reading the rows. OSError/ValueError when
+        the file is missing or unreadable."""
+        with open(os.path.join(self.data_dir, name + ".raw.jsonl")) as f:
+            hdr = json.loads(f.readline())
+        if not isinstance(hdr, dict):
+            raise ValueError("bad header")
+        return hdr.get("job")
+
     def _bands_lidar(self, test, job):
+        if not self.raw_files:
+            # --profile printer keeps no raw captures (L12)
+            return {"ok": False, "reason": "flow check needs a helper"
+                    " computer (raw captures)", "report": []}
         import lidar_bands as lb
         out = []
         for st, b in zip(test["strips"], test["flow"]["bands"]):
@@ -826,6 +861,13 @@ class Service:
                 return {"ok": False, "reason": "LiDAR scan %s is from another"
                         " job" % (stale[0],), "report": []}
             try:
+                # the files on disk too: tied to this job (L12; the scans
+                # in memory may be gone, e.g. after a service restart)
+                for n in (st["name"], st["name"] + "_after"):
+                    hj = self._raw_job(n)
+                    if hj is None or str(hj) != job:
+                        return {"ok": False, "reason": "LiDAR scan %s is from"
+                                " another job" % (n,), "report": []}
                 hdr, before = self._raw_rows(st["name"])
                 _, after = self._raw_rows(st["name"] + "_after")
             except (OSError, ValueError):

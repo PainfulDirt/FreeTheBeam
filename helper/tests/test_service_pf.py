@@ -85,22 +85,26 @@ def take_photos(s, test, job):
         assert r["ok"], r
 
 
-def write_raw(d, name, x, rows):
+def write_raw(d, name, x, rows, job=None):
     with open(os.path.join(d, name + ".raw.jsonl"), "w") as f:
-        f.write(json.dumps({"x": x, "z": 3.0, "x_dir": -1.0}) + "\n")
+        f.write(json.dumps({"x": x, "z": 3.0, "x_dir": -1.0, "job": job})
+                + "\n")
         for y, pts in sorted(rows.items()):
             f.write(json.dumps({"y": y, "caps": [pts.astype(int).tolist()]}) + "\n")
 
 
-def lidar_scans(d, test, ridges=(0.020, 0.015, 0.010, 0.006, 0.004, 0.003)):
-    """Bare and printed strips of every band: ridges fall with flow."""
+def lidar_scans(d, test, job,
+                ridges=(0.020, 0.015, 0.010, 0.006, 0.004, 0.003)):
+    """Bare and printed strips of every band: ridges fall with flow. The
+    files carry the calibration job (the service reads only its own)."""
     for st, b, r in zip(test["strips"], test["flow"]["bands"], ridges):
         ys = [round(st["y0"] + 0.4 * i, 3)
               for i in range(int((st["y1"] - st["y0"]) / 0.4) + 1)]
         write_raw(d, st["name"], st["x"],
-                  tb.synth_rows(ys, st["x"], -1.0, b, 0, 0, 1, bare=True))
+                  tb.synth_rows(ys, st["x"], -1.0, b, 0, 0, 1, bare=True),
+                  job)
         write_raw(d, st["name"] + "_after", st["x"],
-                  tb.synth_rows(ys, st["x"], -1.0, b, 0.15, r, 2))
+                  tb.synth_rows(ys, st["x"], -1.0, b, 0.15, r, 2), job)
 
 
 def analyze_req(s, d, test, job):
@@ -171,12 +175,23 @@ class ServiceTests(unittest.TestCase):
         test = s.handle({"cmd": "pf_plan", "params": dict(
             P, tests=["flow"], flow_method="lidar")})["test"]
         take_photos(s, test, "j6")          # only the plate photo
-        lidar_scans(d, test)
+        lidar_scans(d, test, "j6")
         r = s.handle(analyze_req(s, d, test, "j6"))
         self.assertTrue(r["flow"]["ok"], r["flow"].get("reason"))
         self.assertAlmostEqual(r["flow"]["flow"], 1.04)
         self.assertEqual(r["flow_method"], "lidar")
         self.assertIn("lidar", r["flows"])
+
+    def test_flow_lidar_other_jobs_files(self):
+        # band files left by another calibration job are not analysed
+        s, d = make_service()
+        test = s.handle({"cmd": "pf_plan", "params": dict(
+            P, tests=["flow"], flow_method="lidar")})["test"]
+        take_photos(s, test, "j6b")
+        lidar_scans(d, test, "old")
+        r = s.handle(analyze_req(s, d, test, "j6b"))
+        self.assertFalse(r["flow"]["ok"])
+        self.assertIn("another job", r["flow"]["reason"])
 
     def test_flow_lidar_scan_missing(self):
         s, d = make_service()
@@ -220,7 +235,7 @@ class ServiceTests(unittest.TestCase):
         test = s.handle({"cmd": "pf_plan", "params": dict(
             P, pa_method="both", flow_method="both")})["test"]
         take_photos(s, test, "jb")
-        lidar_scans(d, test)
+        lidar_scans(d, test, "jb")
         self.flat_pa_scans(s, test)
         r = s.handle(analyze_req(s, d, test, "jb"))
         self.assertIsNone(r["pa"])
@@ -237,7 +252,7 @@ class ServiceTests(unittest.TestCase):
         test = s.handle({"cmd": "pf_plan", "params": dict(
             P, tests=["flow"], flow_method="both")})["test"]
         take_photos(s, test, "j8")
-        lidar_scans(d, test)
+        lidar_scans(d, test, "j8")
         r = s.handle(analyze_req(s, d, test, "j8"))
         self.assertEqual(r["flow_method"], "both")
         self.assertAlmostEqual(r["flows"]["ir"]["flow"], 1.04)
