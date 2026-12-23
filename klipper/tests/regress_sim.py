@@ -339,6 +339,7 @@ def build(data_dir):
     # LIDAR_PREFLIGHT not run: no job context, nothing blocked
     L.preflight, L.job_ctx, L.job_ctx_time = None, {}, None
     L.plate_clear, L.notify_macro = None, "_NOTIFY"
+    L.corrmap_applied = None
     L.data_dir = data_dir
     queue = []
 

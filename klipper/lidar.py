@@ -2446,6 +2446,8 @@ class Lidar:
         self.job_ctx_time = None
         # LIDAR_PLATE_CHECK: None until it runs
         self.plate_clear = None
+        # (job key, plate) of the last mesh the learned map was taken off
+        self.corrmap_applied = None
         # optional notification macro (_notify): called as
         # <macro> MSG="..." LEVEL=info|warn|error when it exists; empty: off
         self.notify_macro = (config.get("notify_macro", "_NOTIFY")
@@ -5318,6 +5320,11 @@ class Lidar:
                                       cfg["mesh_y_pps"]) else "direct",
                   "tension": cfg["tension"]}
         z_mesh = mod.ZMesh(params, profile)
+        # the learned first-layer map, before the mesh is made
+        # relative to the zero reference; not on MESH_BENCHMARK's meshes
+        # (they are judged against nozzle touches)
+        if not str(profile).startswith("bench_"):
+            matrix = self._corrmap_apply(gcmd, xs, ys, matrix)
         # relative to where Z is homed, like the probe's mesh (the LiDAR
         # has no absolute height)
         ref = bm.bmc.zero_ref_pos
@@ -5337,6 +5344,40 @@ class Lidar:
                               " inside the mesh, mesh relative to its median")
         bm.set_mesh(z_mesh)
         bm.save_profile(profile)
+
+    def _learn_on(self):
+        """The First_Layer_Learn switch, as _fl_feedback reads it."""
+        return self._switch_on("First_Layer_Learn", "sw_first_layer_learn")
+
+    def _corrmap_apply(self, gcmd, xs, ys, matrix):
+        """matrix (rows = ys) minus the learned first-layer map of the job's
+        plate when First_Layer_Learn is on: cells seen in >= 3 prints,
+        mean removed, +-0.05 mm (lidar_checks.corrmap_grid). Any failure
+        leaves the matrix as it is (one console line)."""
+        try:
+            if not self.service or not self._learn_on():
+                return matrix
+            plate = self._job_plate()
+            rep = self._svc_checked({"cmd": "corrmap_get", "plate": plate},
+                                    self.CORRMAP_SPEC, timeout=10.0)
+            cell = float(rep["cell"])
+            if not cell > 0:
+                raise ValueError("cell %r" % (rep["cell"],))
+            grid = lidar_checks.corrmap_grid(rep["cells"])
+            out = [[v - lidar_checks.corrmap_at(grid, x, y, cell)
+                    for x, v in zip(xs, row)] for y, row in zip(ys, matrix)]
+            gcmd.respond_info("First-layer correction map: %d cells, plate %s"
+                              % (len(grid), plate))
+            # this job's mesh has the map taken off: its first-layer check
+            # measures what is left (meta corrmap_applied, _fl_analyze)
+            self.corrmap_applied = (self._job_key(), plate)
+            return out
+        except Exception as e:
+            logging.exception("LiDAR: first-layer correction map")
+            gcmd.respond_info("First-layer correction map skipped: %s" % (e,))
+            return matrix
+
+    CORRMAP_SPEC = (("cell", lidar_checks.NUMBER), ("cells", dict))
 
     desc_LIDAR_TWIST_CALIBRATE = ("Measure the LiDAR's X-beam twist (AXIS=X)"
                                   " or its error along Y (AXIS=Y) against"
@@ -6251,7 +6292,13 @@ class Lidar:
                 "filament_name": fl["filament_name"],
                 "temps_before": fl.get("temps_before"),
                 "temps_after": fl.get("temps_after"),
-                "z_offset": round(self._fl_z_offset(), 5)}
+                "z_offset": round(self._fl_z_offset(), 5),
+                # the learned correction map is kept per plate
+                "plate": self._job_plate()}
+        # the mesh of this job had the plate's map taken off: the service
+        # folds residual + map (the residual alone settles at half the error)
+        meta["corrmap_applied"] = self.corrmap_applied is not None and \
+            self.corrmap_applied == (self._job_key(), meta["plate"])
         plan = {"strips": fl["strips"], "y0": fl["y0"], "y1": fl["y1"],
                 "step": fl["step"], "x_dir": self.x_dir,
                 "z_before": fl["z_before"], "z_after": fl["z_after"],

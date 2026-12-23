@@ -30,6 +30,10 @@ nozzle, so the right ~30 mm and the back ~35 mm are out of view. With `FALLBACK=
 uses it) anything the LiDAR can't do (objects out of reach, service down, a
 failed scan) falls back to `BED_MESH_CALIBRATE` and the print goes on.
 
+With `First_Layer_Learn` on, a LiDAR mesh has the first-layer checks'
+learned correction map of the plate taken off (at most ±0.05 mm a cell;
+[first-layer.md](first-layer.md#learned-correction-map-per-plate)).
+
 Every mesh is also kept on the helper (`meshes/`, `heightmap-*.json`).
 
 ## Calibration

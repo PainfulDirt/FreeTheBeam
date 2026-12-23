@@ -21,6 +21,12 @@ helper service, bridge, camera) and new checks around the print.
   START_PRINT's `PLATE=`, filament, first-layer height and `NOZZLE=` as the
   job context of the later checks. New hook `_LIDAR_PREFLIGHT {rawparams}`
   (runs it when a LiDAR switch is on).
+- **Learned first-layer map per plate**: the first-layer checks' map of
+  thicker and thinner 10 mm cells is kept per plate (START_PRINT's
+  `PLATE=`, else `LIDAR_PLATE`) and, with `First_Layer_Learn` on, taken off
+  every LiDAR mesh of a print (cells seen in 3 prints, mean removed, at
+  most ±0.05 mm a cell). A print whose mesh had the map taken off folds the
+  error plus the applied map, so the map converges to the whole error.
 - `notify_macro` in `[lidar]` (default `_NOTIFY`): your own macro, called as
   `<macro> MSG="..." LEVEL=info|warn|error` for LiDAR warnings, e.g. a
   failed pre-flight; nothing happens when the macro doesn't exist.
@@ -80,6 +86,8 @@ helper service, bridge, camera) and new checks around the print.
   restart it could analyse another job's files.
 
 ### Upgrading
+- The helper's `firstlayer/corrmap.json` of 0.6.0 (one map) is read as the
+  plate `unknown`; it is rewritten per plate at the next check.
 - To use the pre-flight: add `_LIDAR_PREFLIGHT {rawparams}` to START_PRINT
   after homing and heating the bed, before the mesh, and copy the new
   `_LIDAR_START_PRINT_MESH` and `_LIDAR_PRINT_SCAN` (they skip the LiDAR

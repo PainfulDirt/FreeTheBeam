@@ -12,6 +12,7 @@
 #
 # This file may be distributed under the terms of the GNU GPLv3 license.
 
+import math
 import re
 
 # a JSON number (bool is refused even though it is an int in Python)
@@ -118,3 +119,84 @@ def valid_timing(t):
                 and float(t[2]) < float(t[3]))
     except (TypeError, ValueError):
         return False
+
+
+# --- learned first-layer correction map ------------------------------------
+# corrmap.json v2: {"version": 2, "cell": 10.0, "plates": {plate: {"i,j":
+# [mean_mm, n]}}}; cell (i, j) covers X i*cell..(i+1)*cell, Y likewise, n =
+# the prints that saw it, mean_mm = thickness - median there (positive: too
+# thick, the nozzle is too high, the mesh goes down). v1 (one map, keys the
+# cell centres in mm) becomes plate "unknown".
+CORRMAP_CELL = 10.0
+
+
+def _num(v):
+    return isinstance(v, NUMBER) and not isinstance(v, bool) and \
+        math.isfinite(v)
+
+
+def corrmap_migrate(doc):
+    """A corrmap.json document as v2 (v2 passes through unchanged; an
+    unreadable one becomes an empty map)."""
+    if isinstance(doc, dict) and doc.get("version") == 2 and \
+            isinstance(doc.get("plates"), dict):
+        return doc
+    cell = CORRMAP_CELL
+    if isinstance(doc, dict) and _num(doc.get("cell")) and doc["cell"] > 0:
+        cell = float(doc["cell"])
+    out = {"version": 2, "cell": cell, "plates": {}}
+    cells = doc.get("cells") if isinstance(doc, dict) else None
+    if not isinstance(cells, dict):
+        return out
+    old = {}
+    for k, v in cells.items():
+        try:
+            x, y = [float(a) for a in str(k).split(",")]
+        except ValueError:
+            continue
+        # v1 keys: the cell centre in mm ("%d,%d" of (i + 0.5) * cell)
+        old["%d,%d" % (int(math.floor(x / cell)),
+                       int(math.floor(y / cell)))] = v
+    out["plates"]["unknown"] = old
+    if doc.get("updated") is not None:
+        out["updated"] = doc["updated"]
+    return out
+
+
+def corrmap_grid(cells, min_prints=3, clamp=0.05):
+    """{(i, j): mm} from a plate's cells: only cells seen in >= min_prints
+    prints, the mean of those taken out (the map moves no layer up or down
+    as a whole, the Z offset does that), each clamped to +-clamp."""
+    if not isinstance(cells, dict):
+        return {}
+    kept = {}
+    for k, v in cells.items():
+        try:
+            i, j = [int(a) for a in str(k).split(",")]
+        except ValueError:
+            continue
+        if not isinstance(v, (list, tuple)) or len(v) < 2:
+            continue
+        mean, n = v[0], v[1]
+        if not (_num(mean) and _num(n)) or n < min_prints:
+            continue
+        kept[(i, j)] = float(mean)
+    if not kept:
+        return {}
+    avg = sum(kept.values()) / len(kept)
+    return dict((k, round(max(-clamp, min(clamp, v - avg)), 5))
+                for k, v in kept.items())
+
+
+def corrmap_at(grid, x, y, cell=CORRMAP_CELL):
+    """The map at (x, y) mm: bilinear between the cell centres ((i + 0.5)
+    * cell, (j + 0.5) * cell); a cell not in grid counts as 0."""
+    fx = x / cell - 0.5
+    fy = y / cell - 0.5
+    i0, j0 = int(math.floor(fx)), int(math.floor(fy))
+    tx, ty = fx - i0, fy - j0
+    g = grid.get
+    return ((1 - tx) * (1 - ty) * g((i0, j0), 0.0)
+            + tx * (1 - ty) * g((i0 + 1, j0), 0.0)
+            + (1 - tx) * ty * g((i0, j0 + 1), 0.0)
+            + tx * ty * g((i0 + 1, j0 + 1), 0.0))

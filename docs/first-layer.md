@@ -94,6 +94,24 @@ least 100 cells, a p05-p95 spread of ≤ 0.15 mm, an error of ≤ 0.15 mm and a
 bare-plate drift of ≤ 30 µm rms. Failed and excluded objects are left out:
 the error is then the cell-weighted median of the others.
 
+## Learned correction map per plate
+
+Each check also keeps where the layer came out thicker or thinner than its
+median, per 10 mm cell and per plate, on the helper
+(`firstlayer/corrmap.json`; a running mean over the prints, the newest
+weighted 0.3). The plate is START_PRINT's `PLATE=` (passed to
+`LIDAR_PREFLIGHT`), else `LIDAR_PLATE`'s, else `unknown`. With
+`First_Layer_Learn` on, every LiDAR mesh of a print (not `MESH_BENCHMARK`'s)
+has that plate's map taken off before it is made 0 at the zero reference:
+only cells seen in at least 3 prints, the map's mean removed (the Z offset
+handles the layer as a whole), each cell at most ±0.05 mm, bilinear between
+the cell centres. A thicker cell lowers the mesh there. The console says
+"First-layer correction map: N cells, plate P"; any failure leaves the mesh
+as measured. When the print's mesh had the map taken off, the next check
+folds what it measures plus the map as applied, so the map converges to
+the whole error (not half of it). A map of 0.6.0 (one map, no plates)
+becomes the plate `unknown`.
+
 ## LiDAR bias per plate/filament
 
 The LiDAR doesn't read every filament on every plate at its true height:
