@@ -431,6 +431,36 @@ class NextSteps(unittest.TestCase):
         t = generate.files(env, a, REPO)[0]["next-steps.txt"]
         self.assertNotIn("your [lidar]", t)
 
+    def test_users_lidar_only_lists_what_installer_doesnt_write(self):
+        # helper none: no service in freethebeam/lidar.cfg, but copying the
+        # user's into user.cfg would turn the helper back on
+        for svc in ("service: 192.168.1.34:7131\n",
+                    "service: 127.0.0.1:7131\nservice_local: True\n"):
+            with self.subTest(svc):
+                env, a = machine("k1", {
+                    "usr/data/printer_data/config/client.cfg":
+                        "[gcode_macro PAUSE]\ngcode:\n\n[lidar]\n" + svc +
+                        "captures: 5\n"}, helper="none")
+                t = generate.files(env, a, REPO)[0]["next-steps.txt"]
+                only = [ln for ln in t.splitlines()
+                        if ln.startswith("   only in yours")]
+                self.assertEqual(len(only), 1, t)
+                self.assertTrue(only[0].endswith(": captures"), only[0])
+                left = [ln for ln in t.splitlines()
+                        if "your answers leave out" in ln]
+                self.assertEqual(len(left), 1, t)
+                self.assertIn("service", left[0])
+
+    def test_lidar_options_all_known(self):
+        # LIDAR_OPTIONS lists every option the generated [lidar] can have
+        for kind, given in (("k1", {}), ("k1", {"helper": "remote",
+                                                "helper_ip": "10.0.0.2"}),
+                            ("pi", {"printer": "ender3v3se"}),
+                            ("pi", {"helper": "none", "mount_height": 22})):
+            env, a = machine(kind, **given)
+            opts = set(generate._lidar_options(a))
+            self.assertLessEqual(opts, set(generate.LIDAR_OPTIONS))
+
 
 class Upgrade(unittest.TestCase):
     def test_upgrade_same_texts(self):
@@ -457,6 +487,39 @@ class Upgrade(unittest.TestCase):
         write_all(env, texts)
         env2, a2 = again(env, a)
         self.assertEqual(generate.files(env2, a2, REPO)[0], texts)
+
+    def test_saved_answers_win_after_users_lidar_removed(self):
+        # a manual [lidar] gave the answers; the user removes it, as
+        # next-steps says; the upgrade (saved answers, given) writes the
+        # same files
+        cases = {
+            "k1": ("usr/data/printer_data/config/client.cfg",
+                   "[gcode_macro PAUSE]\ngcode:\n\n",
+                   "[lidar]\nx_offset: -35.5\nscan_z: 3.25\nx_dir: 1\n"
+                   "service: 192.168.1.34:7131\nmesh_min: 10, 10\n"
+                   "mesh_max: 260, 255\ntwist_y: 150\nytwist_x: 90, 210\n"
+                   "touch: probe\n"),
+            "pi": ("home/pi/printer_data/config/mainsail.cfg",
+                   "[gcode_macro CANCEL_PRINT]\ngcode:\n\n",
+                   "[lidar]\nx_offset: 30\ntwist_y: 150\n"
+                   "ytwist_x: 50, 100\n"),
+        }
+        for kind, (name, keep, lidar) in sorted(cases.items()):
+            with self.subTest(kind):
+                env, a = machine(kind, {name: keep + lidar})
+                texts, notes = generate.files(env, a, REPO)
+                self.assertIn("twist_y: 150\n", texts["lidar.cfg"])
+                write_all(env, texts)
+                with open(os.path.join(env.root, name), "w") as f:
+                    f.write(keep)
+                env2, a2 = again(env, a)
+                texts2, notes2 = generate.files(env2, a2, REPO)
+                self.assertEqual(sorted(texts2), sorted(texts))
+                for f in texts:
+                    if f != "next-steps.txt":     # its [lidar] item goes
+                        self.assertEqual(texts2[f], texts[f], f)
+                self.assertEqual(notes2, notes)
+                self.assertNotIn("your [lidar]", texts2["next-steps.txt"])
 
     def test_no_timestamps(self):
         env, a = machine("k1")

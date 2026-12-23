@@ -1,7 +1,9 @@
 """The installer's questions. Every one has a default from what detect.py
 found; --yes takes the defaults, --answers FILE (JSON) gives answers by key
 (the keys are the ones collect() returns; install.json keeps them for
-`upgrade`)."""
+`upgrade`). A given answer always wins: a preset, the user's own [lidar] and
+the config only give defaults, also for the values that are not asked
+(quiet: the stock K1 Max mount, the calibration lines)."""
 import os
 import re
 
@@ -21,8 +23,8 @@ def _fmt(v, kind):
         return "none"
     if kind == "bool":
         return "Y/n" if v else "y/N"
-    if kind == "pair":
-        return "%g,%g" % tuple(v)
+    if kind in ("pair", "floats"):
+        return ",".join("%g" % (x,) for x in v)
     if isinstance(v, float):
         return "%g" % (v,)
     return str(v)
@@ -56,7 +58,7 @@ def parse(raw, kind, choices=None, allow_none=False):
         if s not in choices:
             raise ValueError("one of %s, not %r" % (", ".join(choices), s))
         return s
-    if kind == "pair":
+    if kind in ("pair", "floats"):
         if isinstance(raw, (list, tuple)):
             parts = list(raw)
         else:
@@ -65,8 +67,10 @@ def parse(raw, kind, choices=None, allow_none=False):
             v = tuple(float(x) for x in parts)
         except (TypeError, ValueError):
             v = ()
-        if len(v) != 2:
+        if kind == "pair" and len(v) != 2:
             raise ValueError("two numbers, X,Y: not %r" % (raw,))
+        if not v:
+            raise ValueError("numbers, e.g. 100,200: not %r" % (raw,))
         return v
     raise ValueError("unknown kind %s" % (kind,))
 
@@ -82,7 +86,10 @@ class Asker:
         self.out(text)
 
     def ask(self, key, text, default, kind="str", choices=None, help=None,
-            check=None, allow_none=False):
+            check=None, allow_none=False, quiet=False):
+        """The answer for key: the given one, else (not interactive, or
+        quiet: a value the installer knows and doesn't ask for) the
+        default, else what the user types."""
         def accept(v):
             err = check(v) if check is not None else None
             if err:
@@ -93,7 +100,7 @@ class Asker:
                 v = accept(parse(self.given[key], kind, choices, allow_none))
             except ValueError as e:
                 raise AskError("%s: %s" % (key, e))
-        elif not self.interactive:
+        elif not self.interactive or quiet:
             if default is None and not allow_none:
                 raise AskError("%s: no default; give it in the answers file"
                                " (%s)" % (key, text))
@@ -175,56 +182,61 @@ def collect(env, asker):
                        for n in names))
     pre = presets.PRESETS[p]
 
-    # ---- where the module sits on the toolhead (a preset's mount only
-    # without a [lidar] of the user's own)
+    # ---- where the module sits on the toolhead. Defaults: the user's own
+    # [lidar], the preset's mount, the K1 Max's. A preset's mount isn't
+    # asked (quiet) unless the user has a [lidar] of their own.
     mount = pre.get("mount")
-    if mount and not mine:
-        a.update(mount)
-    else:
-        d = dict(mount or {"x_offset": -36.0, "y_offset": -21.2,
-                           "x_dir": -1, "scan_z": 3.0})
-        d.update(ul)
+    q = bool(mount) and not mine
+    d = dict(mount or {"x_offset": -36.0, "y_offset": -21.2,
+                       "x_dir": -1, "scan_z": 3.0})
+    d.update(ul)
+    # x_dir and scan_z given (install.json has them): the defaults of the
+    # orientation and height questions, so scan_z stays as it was
+    d["x_dir"] = asker.ask("x_dir", "x_dir", d["x_dir"], "int", quiet=True,
+                           check=lambda v: None if v in (-1, 1)
+                           else "-1 or 1")
+    d["scan_z"] = asker.ask("scan_z", "Nozzle height for scans (mm)",
+                            d["scan_z"], "float", quiet=True)
+    if not q:
         asker.say("")
         asker.say("Where the LiDAR sits. Measure from the nozzle to the middle"
                   " of the laser line (the module's window), in mm. A ruler"
                   " is enough: LIDAR_OFFSET_CALIBRATION measures it exactly"
                   " later.")
-        if mine:
-            asker.say("The defaults are your [lidar]'s (%s)." % (
-                ", ".join(_rel(env, f) for f in mine),))
-        asker.ask("x_offset", "X offset (+ = right of the nozzle, - = left)",
-                  d["x_offset"], "float")
-        asker.ask("y_offset", "Y offset (+ = behind the nozzle, - = in front)",
-                  d["y_offset"], "float")
-        o = asker.ask(
-            "orientation", "Orientation",
-            "same" if d["x_dir"] < 0 else "turned", "choice",
-            choices=["same", "turned"],
-            help="The laser line must run along X (left-right).\n"
-                 "same    the module the same way round as on a K1 Max"
-                 " (x_dir -1)\n"
-                 "turned  turned by 180 degrees against that (x_dir 1)\n"
-                 "A wrong choice shows up as a mirrored result in"
-                 " LIDAR_OFFSET_CALIBRATION.")
-        a["x_dir"] = -1 if o == "same" else 1
+    if mine:
+        asker.say("The defaults are your [lidar]'s (%s)." % (
+            ", ".join(_rel(env, f) for f in mine),))
+    asker.ask("x_offset", "X offset (+ = right of the nozzle, - = left)",
+              d["x_offset"], "float", quiet=q)
+    asker.ask("y_offset", "Y offset (+ = behind the nozzle, - = in front)",
+              d["y_offset"], "float", quiet=q)
+    o = asker.ask(
+        "orientation", "Orientation",
+        "same" if d["x_dir"] < 0 else "turned", "choice",
+        choices=["same", "turned"], quiet=q,
+        help="The laser line must run along X (left-right).\n"
+             "same    the module the same way round as on a K1 Max"
+             " (x_dir -1)\n"
+             "turned  turned by 180 degrees against that (x_dir 1)\n"
+             "A wrong choice shows up as a mirrored result in"
+             " LIDAR_OFFSET_CALIBRATION.")
+    a["x_dir"] = -1 if o == "same" else 1
 
-        def ok_height(h):
-            try:
-                presets.scan_z_for(h)
-            except ValueError as e:
-                return str(e)
-            return None
-        dh = presets.WORK_DISTANCE - d["scan_z"]
-        h = asker.ask(
-            "mount_height", "Height of the module's window above the nozzle"
-            " tip (mm)", dh, "float",
-            check=ok_height,
-            help="The module reads 25-28 mm below itself; the nozzle height"
-                 " for scans follows from this (23.5 mm: 3 mm, as on a K1"
-                 " Max).")
-        # the default kept as it was (scan_z_for rounds to 0.1 mm)
-        a["scan_z"] = d["scan_z"] if h == dh and "scan_z" in ul else \
+    def ok_height(h):
+        try:
             presets.scan_z_for(h)
+        except ValueError as e:
+            return str(e)
+        return None
+    dh = presets.WORK_DISTANCE - d["scan_z"]
+    h = asker.ask(
+        "mount_height", "Height of the module's window above the nozzle"
+        " tip (mm)", dh, "float", check=ok_height, quiet=q,
+        help="The module reads 25-28 mm below itself; the nozzle height"
+             " for scans follows from this (23.5 mm: 3 mm, as on a K1"
+             " Max).")
+    # the default height: its scan_z as it was (scan_z_for rounds to 0.1 mm)
+    a["scan_z"] = d["scan_z"] if h == dh else presets.scan_z_for(h)
     a["offset_z"] = a["scan_z"]
     a["camera"] = a["x_dir"] < 0
 
@@ -267,8 +279,14 @@ def collect(env, asker):
     mmin = asker.ask("mesh_min", "Mesh area from X,Y (keep off clips)", dmin,
                      "pair")
     mmax = asker.ask("mesh_max", "Mesh area to X,Y", dmax, "pair")
-    a["twist_y"] = ul.get("twist_y", pre.get("twist_y"))
-    a["ytwist_x"] = ul.get("ytwist_x", pre.get("ytwist_x"))
+    # the calibration lines (LIDAR_TWIST_CALIBRATE): not asked, but a given
+    # answer wins
+    asker.ask("twist_y", "Laser Y of the X twist line (none: lidar.py's)",
+              ul.get("twist_y", pre.get("twist_y")), "float",
+              allow_none=True, quiet=True)
+    asker.ask("ytwist_x", "Laser X of the Y twist lines (none: lidar.py's)",
+              ul.get("ytwist_x", pre.get("ytwist_x")), "floats",
+              allow_none=True, quiet=True)
     area = presets.laser_area(travel, (a["x_offset"], a["y_offset"]),
                               mmin, mmax)
     cov = presets.coverage(area, (mmin[0], mmax[0], mmin[1], mmax[1]))

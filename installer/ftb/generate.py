@@ -133,6 +133,14 @@ def _todo(env, manual):
     return out
 
 
+# every [lidar] option _lidar_section() may write: the installer decides
+# them from the answers
+LIDAR_OPTIONS = ("x_offset", "y_offset", "x_dir", "scan_z", "offset_z",
+                 "service", "service_local", "mesh_min", "mesh_max",
+                 "twist_y", "ytwist_x", "touch", "touch_gcode",
+                 "touch_result", "dwell_settle", "dwell_margin")
+
+
 def _lidar_section(a):
     """The [lidar] section's lines, from its header on."""
     out = ["[lidar]",
@@ -366,11 +374,18 @@ def _users_lidar(env, a):
     theirs = list(detect.user_config(env).section("lidar"))
     gen = _lidar_options(a)
     both = [k for k in theirs if k in gen]
-    only = [k for k in theirs if k not in gen]
+    # the installer's options it leaves out for these answers (helper none:
+    # no service): yours still count, but copying them would undo the
+    # answer
+    left = [k for k in theirs if k in LIDAR_OPTIONS and k not in gen]
+    only = [k for k in theirs if k not in LIDAR_OPTIONS]
     out = ["   your [lidar] in %s is still read before freethebeam/lidar.cfg"
            " (whose values win):" % (_files(env, mine),),
            "   options set in both: %s; remove your section when you're"
            " happy" % (", ".join(both) or "none",)]
+    if left:
+        out.append("   your answers leave out: %s (yours still count until"
+                   " you remove your section)" % (", ".join(left),))
     if only:
         out.append("   only in yours (copy them into freethebeam/user.cfg"
                    " before you remove it): " + ", ".join(only))

@@ -251,6 +251,46 @@ class TestCollect(unittest.TestCase):
                          ("gcode", "MY_TOUCH", "my_touch:z"))
         self.assertEqual(a["ytwist_x"], (50.0, 100.0, 150.0))
 
+    def test_given_answers_win_over_preset_mount(self):
+        # an answers file (or install.json) on a K1 Max: the preset's
+        # mount and calibration lines are only defaults
+        a, out = self.k1(x_offset=-30, y_offset=-20, orientation="turned",
+                         mount_height=23.25, twist_y=100,
+                         ytwist_x="80, 160, 240")
+        self.assertEqual((a["x_offset"], a["y_offset"], a["x_dir"]),
+                         (-30.0, -20.0, 1))
+        self.assertEqual((a["scan_z"], a["offset_z"]), (3.2, 3.2))
+        self.assertEqual((a["twist_y"], a["ytwist_x"]),
+                         (100.0, (80.0, 160.0, 240.0)))
+        self.assertFalse(a["camera"])
+        # install.json has the values too: scan_z kept as it was
+        a, out = self.k1(x_dir=1, scan_z=3.25, twist_y=None, ytwist_x="none")
+        self.assertEqual((a["x_dir"], a["scan_z"]), (1, 3.25))
+        self.assertEqual((a["orientation"], a["mount_height"]),
+                         ("turned", 23.25))
+        self.assertEqual((a["twist_y"], a["ytwist_x"]), (None, None))
+        # a JSON list
+        a, out = self.k1(ytwist_x=[90, 210])
+        self.assertEqual(a["ytwist_x"], (90.0, 210.0))
+
+    def test_k1_enter_only_asks_no_mount(self):
+        # the stock mount: Enter only, no mount or twist questions
+        root = fakeroot.k1(tempfile.mkdtemp())
+        env = detect.detect(root)
+        prompts = []
+
+        def inp(prompt=""):
+            prompts.append(prompt)
+            return ""
+        a = ask.collect(env, ask.Asker(interactive=True, inp=inp,
+                                       out=Quiet()))
+        self.assertEqual((a["x_offset"], a["x_dir"], a["scan_z"]),
+                         (-36.0, -1, 3.0))
+        self.assertEqual(a["twist_y"], 145.0)
+        for p in prompts:
+            for w in ("offset", "Orientation", "Height", "twist"):
+                self.assertNotIn(w, p)
+
     def test_collect_missing_stepper_clear_error(self):
         root = fakeroot.pi(tempfile.mkdtemp(), {
             "home/pi/printer_data/config/printer.cfg":
