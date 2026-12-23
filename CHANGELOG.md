@@ -27,6 +27,14 @@ helper service, bridge, camera) and new checks around the print.
   every LiDAR mesh of a print (cells seen in 3 prints, mean removed, at
   most ±0.05 mm a cell). A print whose mesh had the map taken off folds the
   error plus the applied map, so the map converges to the whole error.
+- **`LIDAR_PLATE_CHECK`**: looks for something lying on the plate in this
+  print's LiDAR scans (mesh, bare-plate scan: no extra scan), a bump over
+  0.10 mm across two 1 mm groups or two rows. With the new `Plate_Check`
+  switch (off in `lidar.example.cfg`) `_LIDAR_PRINT_SCAN` runs it last with
+  `ABORT=1`: debris stops START_PRINT with an error (a pause from inside
+  START_PRINT would only take effect after the heating and the purge). It
+  also learns the laser exposure each plate needs (`lidar_plate_refl`) and
+  says when the plate on the bed needs 4x more or less than the one named.
 - `notify_macro` in `[lidar]` (default `_NOTIFY`): your own macro, called as
   `<macro> MSG="..." LEVEL=info|warn|error` for LiDAR warnings, e.g. a
   failed pre-flight; nothing happens when the macro doesn't exist.

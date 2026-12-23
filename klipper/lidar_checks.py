@@ -200,3 +200,120 @@ def corrmap_at(grid, x, y, cell=CORRMAP_CELL):
             + tx * (1 - ty) * g((i0 + 1, j0), 0.0)
             + (1 - tx) * ty * g((i0, j0 + 1), 0.0)
             + tx * ty * g((i0 + 1, j0 + 1), 0.0))
+
+
+# --- plate check (FL2) ------------------------------------------------------
+def _median(v):
+    v = sorted(v)
+    if not v:
+        return None
+    m = len(v) // 2
+    return v[m] if len(v) % 2 else 0.5 * (v[m - 1] + v[m])
+
+
+def _line(pts):
+    """Least squares h = a + b * y over [(y, h)] -> (a, b)."""
+    n = len(pts)
+    my = sum(p[0] for p in pts) / n
+    mh = sum(p[1] for p in pts) / n
+    syy = sum((p[0] - my) ** 2 for p in pts)
+    if syy == 0:
+        return mh, 0.0
+    b = sum((p[0] - my) * (p[1] - mh) for p in pts) / syy
+    return mh - b * my, b
+
+
+PLATE_MIN_GROUPS = 5     # seen groups a row needs to be judged
+PLATE_REFIT = 0.05       # mm: groups further off the line leave the fit
+PLATE_PASSES = 2
+
+
+def _plate_row_flags(row, threshold, edge_mm):
+    """(x, step, {i: (y, residual)}) of one row, or None for a row that
+    can't be judged (malformed, fewer than PLATE_MIN_GROUPS seen groups)."""
+    try:
+        x, y0, step, hs = row
+        x, y0, step = float(x), float(y0), float(step)
+        hs = list(hs)
+    except (TypeError, ValueError):
+        return None
+    if not (math.isfinite(x) and math.isfinite(y0) and math.isfinite(step)
+            and step != 0):
+        return None
+    pts = [(i, y0 + i * step, float(h)) for i, h in enumerate(hs)
+           if _num(h)]
+    if len(pts) < PLATE_MIN_GROUPS:
+        return None
+    a, b = _line([(p[1], p[2]) for p in pts])
+    for _ in range(PLATE_PASSES):
+        keep = [(p[1], p[2]) for p in pts
+                if abs(p[2] - (a + b * p[1])) <= PLATE_REFIT]
+        if len(keep) < PLATE_MIN_GROUPS:
+            return None
+        a, b = _line(keep)
+    first, last = pts[0][0], pts[-1][0]
+    edge = edge_mm / abs(step) + 1e-9      # in groups
+    flags = {}
+    for i, y, h in pts:
+        r = h - (a + b * y)
+        if r > threshold and i - first > edge and last - i > edge:
+            flags[i] = (y, r)
+    return x, step, flags
+
+
+def plate_debris(rows, threshold=0.10, edge_mm=1.0, tick=None):
+    """Something lying on the plate in LiDAR profiles.
+
+    rows: [(x, y0, step_mm, heights)], one profile per row at position x;
+    heights[i] (mm, None = not seen) lies at y0 + i * step_mm (1 mm groups).
+    Each row gets a straight line (least squares, refitted twice without the
+    groups more than 0.05 mm off it); a group more than `threshold` above it
+    and more than edge_mm from the row's first and last seen group is
+    flagged. Debris is two flagged groups next to each other in one row, or
+    a flagged group with one within a group of it in the next row (rows
+    sorted by x, "next" no further than twice the median row spacing). A
+    dent (below the line) is never debris. Returns [(x, y, residual_mm)] of
+    every flagged group that is part of debris. tick() once per row."""
+    judged = []
+    for row in rows or ():
+        if tick is not None:
+            tick()
+        r = _plate_row_flags(row, threshold, edge_mm)
+        if r is not None:
+            judged.append(r)
+    judged.sort(key=lambda r: r[0])
+    gaps = [b[0] - a[0] for a, b in zip(judged, judged[1:])
+            if b[0] - a[0] > 0]
+    spacing = _median(gaps)
+    hit = set()
+    for k, (x, step, flags) in enumerate(judged):
+        for i in flags:
+            if i - 1 in flags or i + 1 in flags:
+                hit.add((k, i))
+        if not flags or k + 1 >= len(judged) or spacing is None:
+            continue
+        nx, nstep, nflags = judged[k + 1]
+        if not nflags or nx - x > 2.0 * spacing:
+            continue
+        tol = max(abs(step), abs(nstep)) * 1.001
+        for i, (y, r) in flags.items():
+            for j, (ny, nr) in nflags.items():
+                if abs(ny - y) <= tol:
+                    hit.add((k, i))
+                    hit.add((k + 1, j))
+    out = []
+    for k, i in sorted(hit):
+        x, step, flags = judged[k]
+        y, r = flags[i]
+        out.append((x, y, r))
+    return out
+
+
+def plate_mismatch(exposure, learned, factor=4.0):
+    """True when the laser exposure this job needed is `factor` times the
+    one learned for the plate, or less than 1/factor of it (a different
+    plate on the bed than the job says). False when either is unknown."""
+    if not (_num(exposure) and _num(learned)) or exposure <= 0 \
+            or learned <= 0:
+        return False
+    return max(exposure / learned, learned / exposure) >= factor

@@ -39,7 +39,7 @@ import time
 import lidar   # the shared reduction / analysis code (lidar.py)
 # (lidar.py put its own directory, lidar_checks', on sys.path)
 from lidar_checks import safe_name, BadName, corrmap_migrate, \
-    corrmap_grid, corrmap_at  # noqa: E402
+    corrmap_grid, corrmap_at, plate_debris  # noqa: E402
 
 ETX = b"\x03"
 NAN = float("nan")
@@ -593,6 +593,8 @@ class Service:
                     "cells": cells if isinstance(cells, dict) else {}}
         if cmd == "trend_log":
             return self.trend_log(req.get("kind"), req.get("rec"))
+        if cmd == "plate_check":
+            return self.plate_check(req)
         if cmd == "benchmark_save":
             # MESH_BENCHMARK: the run as JSON + an HTML page, kept per run
             d = os.path.join(self.data_dir, "benchmarks")
@@ -624,6 +626,43 @@ class Service:
         if cmd == "offset_cam":
             return self.offset_cam(req)
         return {"ok": False, "error": "unknown command %r" % (cmd,)}
+
+    # plate_check: the scans of this job it looks at, and the most
+    # debris groups a reply carries (the worst ones)
+    PLATE_SCANS = re.compile(r"(mesh_fast|mesh_s\d+|fl_b\d+)\Z")
+    PLATE_MAX_DEBRIS = 50
+
+    def plate_check(self, req):
+        """Debris on the plate in this job's bed-mesh and bare-plate scans
+        (req["scans"]: the names the plugin began in this job; only those that
+        are still here and ended count). Every frame is grouped without the
+        spike filter (it would drop the bumps looked for) into 1 mm groups
+        along the laser line, and lidar_checks.plate_debris runs per strip
+        (path scans: per column). -> {"ok", "job", "rows": frames used,
+        "debris": [[x, y, residual_mm]] (worst first, at most
+        PLATE_MAX_DEBRIS)}"""
+        scans = req.get("scans", [])
+        if not isinstance(scans, list):
+            return {"ok": False, "error": "plate_check: scans must be a"
+                    " list"}
+        thr = req.get("threshold", 0.10)
+        if isinstance(thr, bool) or not isinstance(thr, (int, float)) \
+                or not math.isfinite(thr) or thr <= 0:
+            return {"ok": False, "error": "plate_check: bad threshold %r"
+                    % (thr,)}
+        rows, debris = 0, []
+        for name in scans:
+            if not isinstance(name, str) or not self.PLATE_SCANS.match(name):
+                continue
+            s = self.scans.get(name)
+            if s is None or s.get("raw") is not None:
+                continue      # gone (evicted) or still running
+            rows += len(s["rows"])
+            debris.extend(plate_scan_debris(s, float(thr)))
+        debris.sort(key=lambda d: -d[2])
+        return {"ok": True, "job": req.get("job"), "rows": rows,
+                "debris": [[round(x, 2), round(y, 2), round(r, 3)]
+                           for x, y, r in debris[:self.PLATE_MAX_DEBRIS]]}
 
     # trend_log: one JSON line per record in trend/<kind>.jsonl (LiDAR
     # pre-flight and print checks; the trend page reads them)
@@ -1024,6 +1063,41 @@ def _heat_svg(vals, x0, y0, step, lim, title, dots=()):
                        h - ((y - y0) / step * cw + cw / 2), col(v), v * 1000))
     out.append('</svg><figcaption>%s</figcaption></figure>' % (title,))
     return "".join(out)
+
+
+def plate_groups(row):
+    """A frame's profile as 1 mm heights (-distance; None = not seen): the
+    0.5 mm groups of lidar.group_row without its spike filter, in pairs
+    (the mean of the seen ones)."""
+    g = lidar.group_row(row, spike=None)
+    out = []
+    for j in range(0, len(g) - 1, 2):
+        v = [d for d in (g[j], g[j + 1]) if d == d]
+        out.append(-sum(v) / len(v) if v else None)
+    return out
+
+
+def plate_scan_debris(s, threshold):
+    """lidar_checks.plate_debris on one ended scan, in bed coordinates:
+    [(x, y, residual)]. A strip scan is one call (rows at the frames' Y, the
+    groups along X); a path scan one call per column (frames grouped by
+    their rounded X)."""
+    x_dir = float(s.get("x_dir", -1.0))
+    off = lidar.BIN_MIN + 0.5     # the first 1 mm group's centre
+    cols = {}
+    if s.get("path"):
+        for (px, py), r in zip(s["path"], s["rows"]):
+            cols.setdefault(round(px), []).append((py, px, r))
+    else:
+        cols[0] = [(y, s["x"], r) for y, r in zip(s["ys"], s["rows"])]
+    out = []
+    for frames in cols.values():
+        rows = [(fy, fx + x_dir * off, x_dir * 1.0, plate_groups(r))
+                for fy, fx, r in frames]
+        for fy, gx, res in plate_debris(rows, threshold, tick=lidar._tick):
+            out.append((gx, fy, res))
+        del rows
+    return out
 
 
 def corrmap_load(data_dir):

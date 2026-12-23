@@ -133,6 +133,24 @@ class SwitchesWithoutPins(unittest.TestCase):
                          status=st)
             self.assertTrue(out[-1].startswith("FIRST_LAYER_SCAN"), ok)
 
+    def test_plate_check_last_in_print_scan(self):
+        params = {"PLATE": "Textured PEI"}
+        out = render("gcode_macro _LIDAR_PRINT_SCAN",
+                     {"sw_first_layer_check": 1, "sw_plate_check": 1},
+                     x=0, y0=0, y1=0, params=params)
+        self.assertTrue(out[-2].startswith("FIRST_LAYER_SCAN"), out)
+        self.assertEqual(out[-1],
+                         'LIDAR_PLATE_CHECK PLATE="Textured PEI" ABORT=1')
+        out = render("gcode_macro _LIDAR_PRINT_SCAN", {}, x=0, y0=0, y1=0,
+                     pins={"Plate_Check": 1.0})
+        self.assertEqual(out, ['LIDAR_PLATE_CHECK PLATE="" ABORT=1'])
+        # off, or outside a print: nothing
+        self.assertEqual(render("gcode_macro _LIDAR_PRINT_SCAN", {},
+                                x=0, y0=0, y1=0), [])
+        self.assertEqual(render("gcode_macro _LIDAR_PRINT_SCAN",
+                                {"sw_plate_check": 1}, x=0, y0=0, y1=0,
+                                state="standby"), [])
+
     def test_action_switch_is_restored(self):
         c = configparser.RawConfigParser(strict=False)
         c.read(CFG)
@@ -140,6 +158,10 @@ class SwitchesWithoutPins(unittest.TestCase):
                       c.get("gcode_macro _LIDAR_SWITCHES", "variable_map"))
         self.assertEqual(c.get("output_pin First_Layer_Action", "value"),
                          "0")
+        # every switch that acts on a print is off by default
+        for sec in c.sections():
+            if sec.startswith("output_pin "):
+                self.assertEqual(c.get(sec, "value"), "0", sec)
 
 
 

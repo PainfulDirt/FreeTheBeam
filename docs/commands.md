@@ -54,6 +54,7 @@ Optional LiDAR steps around a print. The hooks that run them are in
 | Command | What it does | Needs |
 |---|---|---|
 | `LIDAR_PREFLIGHT [PLATE=] [FILAMENT_NAME=] [FILAMENT_TYPE=] [FIRST_LAYER_HEIGHT=] [NOZZLE=]` | Checks the LiDAR before a print, in this order: the service answers a ping (3 s), the module answers with a temperature of 5-80 °C, and when homed: the laser over `zero_reference_position` (without one: the centre of the laser's area) at `scan_z`, the module's self test, and the laser line at least 80% seen at the job's exposure (points / 1520). A move the travel or a keep-out zone refuses is skipped, not failed. Never raises: the result is `printer.lidar.preflight_ok` / `preflight_reason` for 3 h; `_LIDAR_PREFLIGHT` and the other hooks skip their LiDAR steps when it is False (the mesh uses the probe). A failure also calls the notify macro (`notify_macro`). Keeps the parameters as the print's job context (plate for later steps; `PLATE=` else `lidar_plate`). Each run is a record for the trend page (`trend_log`). | |
+| `LIDAR_PLATE_CHECK [PLATE=] [THRESHOLD=0.10] [ABORT=1]` | Something lying on the plate, from this job's LiDAR scans (the mesh's and the first-layer check's bare-plate scans; no new scan): per scan row a straight line is fitted, and two neighbouring 1 mm groups more than `THRESHOLD` mm (0.03-1.0) above it, or one with a neighbour in the next row, count as debris (a dent never does). Debris in a print: a pause, or with `ABORT=1` (`_LIDAR_PRINT_SCAN` in START_PRINT) a command error that stops START_PRINT; it also calls the notify macro. Clear: one console line. It also compares the laser exposure this job needed with the one learned for the plate (`PLATE=`, else the job's / `LIDAR_PLATE`'s): 4x more or less says "a different plate on the bed?"; a clear check updates the learned value (`lidar_plate_refl`, a geometric mean weighted 0.7 old / 0.3 new). Skipped (one line, never an error) without a service, after a failed pre-flight, or without LiDAR scans in this job. Sets `printer.lidar.plate_clear`. | service |
 
 ## Filament card (`filament_store.py`)
 
@@ -131,7 +132,7 @@ Full list with comments: [`config/generic.cfg`](../config/generic.cfg).
 | `first_layer_armed` | a first-layer check waits for layer 2 |
 | `preflight_ok` | `LIDAR_PREFLIGHT` in the last 3 h: True / False; None: not run (blocks nothing) |
 | `preflight_reason` | why it failed, else empty |
-| `plate_clear` | `LIDAR_PLATE_CHECK`'s last verdict; None until it runs |
+| `plate_clear` | `LIDAR_PLATE_CHECK`'s last verdict: True clear, False debris; None until it runs or when it was skipped |
 
 ## Saved variables (`variables.cfg`)
 
@@ -148,11 +149,12 @@ Full list with comments: [`config/generic.cfg`](../config/generic.cfg).
 | `last_filament_name` | `FILAMENT_APPLY` (default filament of the LiDAR calibrations; the full key `<name>\|<nozzle>`) |
 | `nozzle_diameter` | you (`SAVE_VARIABLE VARIABLE=nozzle_diameter VALUE=0.6`): the nozzle when `FILAMENT_APPLY` gets no `NOZZLE=` (else 0.4); read, never written |
 | `filament_alias` | `FILAMENT_ALIAS` |
-| `sw_first_layer_check`, `sw_first_layer_learn`, `sw_first_layer_action`, `sw_lidar_mesh` | the switches (`_LIDAR_SWITCHES`; read directly without output pins) |
+| `sw_first_layer_check`, `sw_first_layer_learn`, `sw_first_layer_action`, `sw_lidar_mesh`, `sw_plate_check` | the switches (`_LIDAR_SWITCHES`; read directly without output pins) |
 | `lidar_stream_mode` | `LIDAR_STREAM_MODE` |
 | `sw_lidar_camera` | the `LiDAR_Camera` switch |
 | `fl_zoffset` | the first-layer check with `First_Layer_Learn` on |
 | `fl_bias` | `FIRST_LAYER_BIAS` |
+| `lidar_plate_refl` | `LIDAR_PLATE_CHECK`: the laser exposure each plate needs (learned from clear checks) |
 
 Every run of `LIDAR_BED_MESH`, `LIDAR_TWIST_CALIBRATE`, `LIDAR_GRID_CALIBRATE`,
 `LIDAR_TIMING`, `LIDAR_OFFSET_CALIBRATE`, `MESH_BENCHMARK` and

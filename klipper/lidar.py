@@ -1182,7 +1182,8 @@ def group_row(row, spike=0.1, reach=4):
     of the `reach` groups on each side is dropped, and so is one with fewer
     than 3 seen groups among them: the line throws a few spurious readings
     (0.4 % of a fine scan on 2026-10-29, -1 to -4.5 mm, mostly at the
-    line's +X end and at the front of the bed)."""
+    line's +X end and at the front of the bed). spike=None skips only the
+    spike comparison (the plate check: a bump is what it looks for)."""
     _tick()
     out = []
     for g in range(NGROUPS):
@@ -1196,7 +1197,8 @@ def group_row(row, spike=0.1, reach=4):
         # spurious one (the line's +X end at the front-right: -1..-4 mm
         # readings between empty groups on 2026-10-29), so it goes too
         clean.append(NAN if d != d or len(nb) < 3 or
-                     abs(d - median(nb)) > spike else d)
+                     (spike is not None and abs(d - median(nb)) > spike)
+                     else d)
     return clean
 
 
@@ -2444,8 +2446,10 @@ class Lidar:
         self.preflight = None
         self.job_ctx = {}
         self.job_ctx_time = None
-        # LIDAR_PLATE_CHECK: None until it runs
+        # LIDAR_PLATE_CHECK: None until it runs; the scans begun in this
+        # job ({"key": job key, "names": [...]}, _note_scan)
         self.plate_clear = None
+        self.plate_scans = None
         # (job key, plate) of the last mesh the learned map was taken off
         self.corrmap_applied = None
         # optional notification macro (_notify): called as
@@ -2467,6 +2471,11 @@ class Lidar:
                 fn = self._temp_logged(cmd, fn)
             self.gcode.register_command(
                 cmd, fn, desc=getattr(self, "desc_" + cmd))
+        # not a job of its own (_keyed): it looks at the job before it, the
+        # print's or the last command's scans and exposure
+        self.gcode.register_command(
+            "LIDAR_PLATE_CHECK", self.cmd_LIDAR_PLATE_CHECK,
+            desc=self.desc_LIDAR_PLATE_CHECK)
 
     def get_status(self, eventtime):
         pf = self._preflight_current(eventtime)
@@ -3255,6 +3264,190 @@ class Lidar:
             self.gcode.run_script_from_command(
                 "RESTORE_GCODE_STATE NAME=_lidar_preflight")
 
+    # ------------------------------------------------------- plate check
+    PLATE_THRESHOLD = 0.10            # mm above the plate's line
+    PLATE_THRESHOLD_RANGE = (0.03, 1.0)
+    PLATE_REFL_KEEP = 0.7             # weight of the learned exposure (log)
+    PLATE_MAX_NAMES = 64
+    PLATE_SPEC = (("rows", lidar_checks.NUMBER), ("debris", list))
+
+    def _note_scan(self, name):
+        """Remember a scan the service began in this job (the plate check
+        asks for this job's own scans). Never raises."""
+        try:
+            key = self._job_key()
+            ps = getattr(self, "plate_scans", None)
+            if not ps or ps.get("key") != key:
+                ps = self.plate_scans = {"key": key, "names": []}
+            if name not in ps["names"]:
+                ps["names"].append(name)
+                del ps["names"][:-self.PLATE_MAX_NAMES]
+        except Exception:
+            logging.exception("lidar: noting scan %s", name)
+
+    def _in_print(self):
+        st = self.printer.lookup_object("print_stats").get_status(
+            self.reactor.monotonic())
+        return st.get("state") in ("printing", "paused")
+
+    def _plate_scan_names(self):
+        """The scans noted for this job: in a print only the print's own
+        (an earlier print's would be another plate's state); outside one,
+        the last command's."""
+        ps = getattr(self, "plate_scans", None)
+        if not ps or not ps.get("names"):
+            return []
+        if self._in_print() and ps.get("key") != self._job_key():
+            return []
+        return list(ps["names"])
+
+    @staticmethod
+    def _safe_job(key):
+        """A job key as a service file-name value (lidar_checks.safe_name)."""
+        s = re.sub(r"[^A-Za-z0-9_-]", "_", str(key))[:100]
+        return s or "none"
+
+    @staticmethod
+    def _compact_repr(table):
+        """A dict for SAVE_VARIABLE VALUE="...": repr without the spaces
+        between items (keys keep theirs; shlex keeps the quoted value)."""
+        return "{%s}" % (",".join("%r:%r" % (k, v) for k, v in
+                                  sorted(table.items())),)
+
+    def _plate_exposure(self):
+        """The laser exposure measured for this job, or None."""
+        job = getattr(self, "exposure_job", None)
+        if not job or job.get("key") != self._job_key():
+            return None
+        e = job.get("exposure")
+        return float(e) if lidar_checks._num(e) and e > 0 else None
+
+    desc_LIDAR_PLATE_CHECK = (
+        "Debris on the plate from this job's LiDAR mesh and bare-plate scans"
+        " (THRESHOLD=0.10 mm): pauses a print when something lies there,"
+        " says when the plate looks different (PLATE=); ABORT=1 (START_PRINT):"
+        " debris stops with an error instead of a pause; otherwise never"
+        " fails; sets lidar.plate_clear")
+
+    def cmd_LIDAR_PLATE_CHECK(self, gcmd):
+        # never raises (START_PRINT goes on; the status says what happened),
+        # except ABORT=1 with debris found: a PAUSE from inside START_PRINT
+        # only takes effect after the rest of START_PRINT (heating, purge)
+        # has run, so START_PRINT is stopped with an error instead
+        self.plate_clear = None
+        abort = None
+        try:
+            abort = self._plate_check(gcmd)
+        except Exception as e:
+            logging.exception("LIDAR_PLATE_CHECK")
+            self.plate_clear = None
+            try:
+                gcmd.respond_info("Plate check: failed (%s), skipped" % (e,))
+            except Exception:
+                logging.exception("LIDAR_PLATE_CHECK: console")
+        if abort:
+            raise self.printer.command_error(abort)
+
+    def _plate_check(self, gcmd):
+        """The check; with ABORT=1 and debris found, the error message that
+        stops START_PRINT (no pause), else None."""
+        abort = None
+        thr = self._job_param(gcmd, "THRESHOLD", float)
+        if thr is None:
+            thr = self.PLATE_THRESHOLD
+        lo, hi = self.PLATE_THRESHOLD_RANGE
+        thr = round(min(hi, max(lo, thr)), 3)
+        plate = (self._job_param(gcmd, "PLATE") or self._job_plate()).replace(
+            '"', "")
+        if not self.service:
+            gcmd.respond_info("Plate check: no LiDAR service, skipped")
+            return
+        if self._preflight_blocked():
+            msg = "Plate check: skipped, the LiDAR pre-flight failed (%s)" % (
+                (self.preflight or {}).get("reason") or "?",)
+            gcmd.respond_info(msg)
+            self._report("plate", msg)
+            return
+        names = self._plate_scan_names()
+        nodata = "Plate check: no LiDAR scans in this job"
+        if not names:
+            gcmd.respond_info(nodata)
+            self._report("plate", nodata)
+            return
+        try:
+            rep = self._svc_checked(
+                {"cmd": "plate_check", "job": self._safe_job(self._job_key()),
+                 "scans": names, "threshold": thr}, self.PLATE_SPEC, 60.0)
+        except self.printer.command_error as e:
+            msg = "Plate check: %s, skipped" % (e,)
+            gcmd.respond_info(msg)
+            self._report("plate", msg)
+            return
+        rows = rep["rows"]
+        if rows <= 0:
+            gcmd.respond_info(nodata)
+            self._report("plate", nodata)
+            return
+        debris = [(float(d[0]), float(d[1]), float(d[2]))
+                  for d in rep["debris"]
+                  if isinstance(d, (list, tuple)) and len(d) >= 3
+                  and all(lidar_checks._num(v) for v in d[:3])]
+        worst = max(debris, key=lambda d: d[2]) if debris else None
+        exposure = self._plate_exposure()
+        table = self._saved().get("lidar_plate_refl")
+        table = dict(table) if isinstance(table, dict) else {}
+        learned = table.get(plate)
+        if not (lidar_checks._num(learned) and learned > 0):
+            learned = None
+        mismatch = lidar_checks.plate_mismatch(exposure, learned)
+        if worst is not None:
+            self.plate_clear = False
+            msg = ("Plate check: something on the plate at X%.0f Y%.0f"
+                   " (+%.2fmm) - clear it and resume" % worst)
+            if str(gcmd.get("ABORT", "0")).strip() == "1":
+                abort = ("Plate check: something on the plate at X%.0f"
+                         " Y%.0f (+%.2fmm) - START_PRINT stopped, heaters"
+                         " off; clear the plate and start the print"
+                         " again" % worst)
+                msg = abort
+                self._notify(msg, "warn")
+            else:
+                self._notify(msg, "warn")
+                self._fl_pause(gcmd, msg)
+        else:
+            self.plate_clear = True
+            msg = "Plate check: clear (%d rows, threshold %.2fmm)" % (
+                rows, thr)
+            gcmd.respond_info(msg)
+        if mismatch:
+            gcmd.respond_info(
+                "Plate check: the laser needed exposure %.0f here, plate"
+                " '%s' usually needs %.0f - a different plate on the bed?"
+                " (the slicer's plate type / LIDAR_PLATE)" % (
+                    exposure, plate, learned))
+        elif self.plate_clear and exposure is not None:
+            if learned is None:
+                new = exposure
+            else:
+                k = self.PLATE_REFL_KEEP
+                new = math.exp(k * math.log(learned)
+                               + (1.0 - k) * math.log(exposure))
+            table[plate] = round(new, 1)
+            self.gcode.run_script_from_command(
+                'SAVE_VARIABLE VARIABLE=lidar_plate_refl VALUE="%s"' % (
+                    self._compact_repr(table),))
+        rec = {"date": time.strftime("%Y-%m-%d %H:%M:%S"), "plate": plate,
+               "clear": self.plate_clear, "rows": rows, "threshold": thr,
+               "debris": len(debris),
+               "worst": None if worst is None
+               else [round(v, 3) for v in worst],
+               "exposure": exposure, "learned": learned,
+               "mismatch": mismatch}
+        self._trend_log("plate", rec)
+        self._report("plate", msg, clear=self.plate_clear,
+                     debris=len(debris), mismatch=mismatch)
+        return abort
+
     desc_LIDAR_STATUS = ("Check that the LiDAR answers (firmware, module"
                          " temperature); SELFTEST=1 laser/light brightness"
                          " test, AMBIENT=1 points found with the laser off")
@@ -3447,6 +3640,7 @@ class Lidar:
                 self._svc({"cmd": "begin", "name": name, "x": x, "z": z,
                            "x_dir": self.x_dir, "x_offset": xo,
                            "y_offset": yo, "captures": captures})
+                self._note_scan(name)
             else:
                 self._laser(True)
             for y in ys:
@@ -3584,6 +3778,7 @@ class Lidar:
             else:
                 req["path"] = pts
             self._svc(req)
+            self._note_scan(name)
             frame_msg = self._frame_msg()
             try:
                 self._send(frame_msg)
@@ -5038,6 +5233,7 @@ class Lidar:
             self._svc({"cmd": "begin", "name": name, "x": xs[0], "z": z,
                        "x_dir": self.x_dir, "x_offset": xo, "y_offset": yo,
                        "captures": 1, "level": self.scan_level, "path": []})
+            self._note_scan(name)
             frame_msg = self._frame_msg()
             try:
                 sweep()
