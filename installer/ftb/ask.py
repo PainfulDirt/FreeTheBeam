@@ -76,10 +76,16 @@ def parse(raw, kind, choices=None, allow_none=False):
 
 
 class Asker:
-    def __init__(self, answers=None, interactive=True, inp=input, out=print):
+    """answers: given answers (they win); defaults: answers that replace
+    the defaults collect() passes (install.json's, on a second install), so
+    Enter keeps them; one the question can't take any more is ignored."""
+
+    def __init__(self, answers=None, interactive=True, inp=input, out=print,
+                 defaults=None):
         self.given = dict(answers or {})
         self.interactive = interactive
         self.inp, self.out = inp, out
+        self.defaults = dict(defaults or {})
         self.answers = {}
 
     def say(self, text=""):
@@ -95,6 +101,13 @@ class Asker:
             if err:
                 raise ValueError(err)
             return v
+        if key in self.defaults and (self.defaults[key] is not None or
+                                     allow_none):
+            try:
+                default = accept(parse(self.defaults[key], kind, choices,
+                                       allow_none))
+            except ValueError:
+                pass    # (a saved answer this question can't take)
         if key in self.given:
             try:
                 v = accept(parse(self.given[key], kind, choices, allow_none))

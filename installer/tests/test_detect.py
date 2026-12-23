@@ -86,6 +86,18 @@ class Machines(unittest.TestCase):
         self.assertEqual(env.printer_data, "/home/pi/printer_2_data")
         self.assertEqual(env.problems, [])
 
+    def test_instance_default_is_plain_printer_data(self):
+        fakeroot.pi(self.root, {
+            "home/pi/printer_2_data/config/printer.cfg": "[printer]\n",
+            "etc/systemd/system/klipper-2.service": "[Service]\n"})
+        env = detect.detect(self.root, home="/home/pi", instance="default")
+        self.assertEqual(env.printer_data, "/home/pi/printer_data")
+        self.assertEqual(env.klipper_unit, "klipper")
+        self.assertEqual(env.problems, [])
+        # the message names the way to it
+        env = detect.detect(self.root, home="/home/pi")
+        self.assertIn("--instance default", " ".join(env.problems))
+
     def test_instance_unit_name(self):
         fakeroot.pi(self.root, {
             "home/pi/printer_2_data/config/printer.cfg": "[printer]\n",

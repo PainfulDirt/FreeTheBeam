@@ -16,6 +16,8 @@ from typing import List, Optional
 from . import klipcfg
 
 K1_DATA = "/usr/data"
+# --instance default: <home>/printer_data even with printer_*_data next to it
+DEFAULT_INSTANCE = "default"
 CH343 = ("1a86", "55d3")
 PROBES = ("probe", "bltouch", "beacon", "cartographer", "scanner",
           "probe_eddy_current", "probe_eddy_ng", "btt_eddy", "smart_effector",
@@ -143,7 +145,10 @@ def detect(root="/", home=None, instance=None, environ=None):
             env.path(env.home.rstrip("/") + "/printer*_data")))
         env.instances = cands
         if instance:
-            want = env.home.rstrip("/") + "/printer_%s_data" % (instance,)
+            # "default": the plain printer_data, next to printer_*_data
+            want = env.home.rstrip("/") + (
+                "/printer_data" if instance == DEFAULT_INSTANCE
+                else "/printer_%s_data" % (instance,))
             env.printer_data = want if want in cands else None
             if env.printer_data is None:
                 env.problems.append("no %s" % (want,))
@@ -154,11 +159,13 @@ def detect(root="/", home=None, instance=None, environ=None):
         else:
             env.problems.append(
                 "several printer_data folders (%s): give --instance NAME"
-                " (printer_NAME_data)" % (", ".join(cands),))
+                " (printer_NAME_data; --instance %s: printer_data)" % (
+                    ", ".join(cands), DEFAULT_INSTANCE))
         if env.printer_data:
             env.user = _owner(env.path(env.printer_data),
                               environ.get("SUDO_USER") or "root")
-        unit = "klipper" if not instance else "klipper-%s" % (instance,)
+        unit = "klipper" if instance in (None, "", DEFAULT_INSTANCE) else \
+            "klipper-%s" % (instance,)
         for d in ("/etc/systemd/system", "/lib/systemd/system"):
             if env.exists("%s/%s.service" % (d, unit)):
                 env.klipper_unit = unit

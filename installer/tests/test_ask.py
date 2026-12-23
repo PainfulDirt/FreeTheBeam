@@ -79,6 +79,50 @@ class TestAsker(unittest.TestCase):
             a.ask("h", "H?", 23.5, "float",
                   check=lambda v: "must be > 0" if v <= 0 else None)
 
+    def test_defaults_replace_the_default(self):
+        # install.json's answers: the defaults of the next install
+        a = ask.Asker(interactive=False, out=Quiet(),
+                      defaults={"x": 5, "p": [3, 4], "c": "probe"})
+        self.assertEqual(a.ask("x", "X?", 1.0, "float"), 5.0)
+        self.assertEqual(a.ask("p", "P?", (1.0, 2.0), "pair"), (3.0, 4.0))
+        self.assertEqual(a.ask("c", "C?", "none", "choice",
+                               choices=["probe", "none"]), "probe")
+        self.assertEqual(a.ask("y", "Y?", 2.0, "float"), 2.0)
+        # a quiet key (never asked) gets its saved default too
+        self.assertEqual(a.ask("x", "X?", 1.0, "float", quiet=True), 5.0)
+
+    def test_given_answers_win_over_defaults(self):
+        a = ask.Asker({"x": 7}, interactive=False, out=Quiet(),
+                      defaults={"x": 5})
+        self.assertEqual(a.ask("x", "X?", 1.0, "float"), 7.0)
+
+    def test_defaults_shown_and_taken_with_enter(self):
+        prompts = []
+
+        def inp(prompt=""):
+            prompts.append(prompt)
+            return ""
+        a = ask.Asker(interactive=True, inp=inp, out=Quiet(),
+                      defaults={"ip": "192.168.1.34"})
+        self.assertEqual(a.ask("ip", "Helper IP", None), "192.168.1.34")
+        self.assertIn("[192.168.1.34]", prompts[0])
+
+    def test_unusable_defaults_ignored(self):
+        # a saved answer this question can't take (any more): the usual
+        # default
+        a = ask.Asker(interactive=False, out=Quiet(), defaults={
+            "c": "remote", "s": None, "h": -1, "f": "abc", "z": None})
+        self.assertEqual(a.ask("c", "C?", "none", "choice",
+                               choices=["probe", "none"]), "none")
+        self.assertEqual(a.ask("s", "S?", "NOZZLE_TOUCH"), "NOZZLE_TOUCH")
+        self.assertEqual(a.ask("h", "H?", 23.5, "float",
+                               check=lambda v: "> 0" if v <= 0 else None),
+                         23.5)
+        self.assertEqual(a.ask("f", "F?", 1.0, "float"), 1.0)
+        # none where none is allowed is a value
+        self.assertIsNone(a.ask("z", "Z?", (1.0, 2.0), "pair",
+                                allow_none=True))
+
 
 class TestCollect(unittest.TestCase):
     def k1(self, extra=None, **given):
@@ -290,6 +334,24 @@ class TestCollect(unittest.TestCase):
         for p in prompts:
             for w in ("offset", "Orientation", "Height", "twist"):
                 self.assertNotIn(w, p)
+
+    def test_collect_saved_answers_are_the_defaults(self):
+        # a second interactive install, Enter only: the saved answers
+        root = fakeroot.k1(tempfile.mkdtemp())
+        env = detect.detect(root)
+        saved = {"helper": "remote", "helper_ip": "192.168.1.34",
+                 "x_offset": -30.0, "mesh_max": [260, 255],
+                 "twist_y": None, "hooks": False}
+        a = ask.collect(env, ask.Asker(interactive=True,
+                                       inp=lambda prompt="": "",
+                                       out=Quiet(), defaults=saved))
+        self.assertEqual((a["helper"], a["helper_ip"]),
+                         ("remote", "192.168.1.34"))
+        self.assertEqual(a["x_offset"], -30.0)
+        self.assertEqual(a["mesh_max"], (260.0, 255.0))
+        self.assertIsNone(a["twist_y"])
+        self.assertFalse(a["hooks"])
+        self.assertEqual(a["ytwist_x"], (100.0, 200.0))
 
     def test_collect_missing_stepper_clear_error(self):
         root = fakeroot.pi(tempfile.mkdtemp(), {
