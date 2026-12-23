@@ -2361,6 +2361,8 @@ class Lidar:
         self.data_dir = config.get("data_dir", data_dir)
         self.gcode_dir = config.get("gcode_dir", gcode_dir)
         self.sock = None
+        # (driver, level) of saved lidar_timing values logged as ignored
+        self._timing_ignored = set()
         # optional helper computer running lidar_service.py ("host:port"):
         # the LiDAR captures and the analysis happen there, the K1 only
         # moves the toolhead and forwards bytes (lidar-bridge.py).
@@ -2530,7 +2532,9 @@ class Lidar:
                 pass
             now = self.reactor.monotonic()
             if now > end:
-                raise OSError("timeout")
+                # socket.timeout (an OSError): _call_raw never resends after
+                # a timeout, the driver may still be working on it (L11)
+                raise socket.timeout("timeout")
             # wait without blocking the reactor
             self.reactor.pause(now + 0.002)
         raw, self.drv_buf = buf.split(ETX, 1)
@@ -2562,11 +2566,17 @@ class Lidar:
             "LiDAR: no answer from the driver (%s, %s). Is it running?"
             " (k1max/lidar-start.sh)" % (self._driver(), err))
 
+    # controls that act on the hardware: never sent twice (L11)
+    NO_RESEND = ("self_test", "ir_photo")
+
     def _call_raw(self, msg, timeout=10.0):
-        """Reply bytes (without ETX) and the reactor time they arrived."""
+        """Reply bytes (without ETX) and the reactor time they arrived.
+        A broken connection is retried once on a new one, except for the
+        NO_RESEND controls; a timeout never is (the driver may still be
+        working on the request: a resend would run it twice)."""
         err = None
         want = msg.get("control")
-        for attempt in range(2):
+        for attempt in range(1 if want in self.NO_RESEND else 2):
             try:
                 self._send(msg)
                 end = self.reactor.monotonic() + timeout
@@ -2576,6 +2586,8 @@ class Lidar:
                     if c is None or c == want:
                         return raw, t
                     # a reply left over from an aborted request: skip it
+            except socket.timeout as e:
+                raise self._driver_error(e)
             except OSError as e:
                 err = e
                 self._close()
@@ -2617,8 +2629,15 @@ class Lidar:
         saved = getattr(sv, "allVariables", None) or {}
         t = (saved.get("lidar_timing") or {}).get(self._driver(), {})
         t = t.get(str(level))
-        if t and len(t) >= 4:
+        if t and lidar_checks.valid_timing(t):
             return float(t[0]), float(t[2]), float(t[3]), "LIDAR_TIMING"
+        if t:
+            # a zero or reversed window would break every scan (L8)
+            key = (self._driver(), level)
+            if key not in self._timing_ignored:
+                self._timing_ignored.add(key)
+                logging.warning("lidar_timing for %s level %s ignored: %r",
+                                key[0], level, t)
         return (self.frame_period, self.frame_latency - self.frame_spread,
                 self.frame_latency + self.frame_spread, "config")
 
@@ -3307,8 +3326,15 @@ class Lidar:
                 logging.exception("lidar: laser off after scan %s failed",
                                   name)
 
+    def _safe_name(self, name, what="name"):
+        try:
+            return lidar_checks.safe_name(name, what)
+        except lidar_checks.BadName as e:
+            raise self.printer.command_error("LiDAR: %s" % (e,))
+
     def _save(self, name, scan):
         # compact copy for looking at on a PC: distances in um, -1 = empty
+        name = self._safe_name(name)
         try:
             if not os.path.isdir(self.data_dir):
                 os.makedirs(self.data_dir)
@@ -3330,7 +3356,7 @@ class Lidar:
     desc_LIDAR_SCAN = "Scan a strip with the LiDAR (X/Y where the laser looks)"
 
     def cmd_LIDAR_SCAN(self, gcmd):
-        name = gcmd.get("NAME")
+        name = self._safe_name(gcmd.get("NAME"))
         args = (name, gcmd.get_float("X"), gcmd.get_float("Y0"),
                 gcmd.get_float("Y1"), gcmd.get_float("STEP", 0.4, above=0.05),
                 gcmd.get_float("Z", self.scan_z))
@@ -3858,10 +3884,8 @@ class Lidar:
         if need_homed and "xyz" not in st["homed_axes"]:
             raise gcmd.error("LiDAR: home first (G28)")
         lo, hi = st["axis_minimum"], st["axis_maximum"]
-        # optional keep-out zones from a separate plugin (not part of
-        # FreeTheBeam since 0.5.0): any object with _blocked(a, b)
+        # optional keep-out zones (_keep_out_check)
         ko = self.printer.lookup_object("keep_out", None)
-        ko_blocked = getattr(ko, "_blocked", None)
         xo, yo = (0.0, 0.0) if z is None else (self._xo(z), self._yo(z))
         nz = 0.0 if z is None else z
         for x0, y0, x1, y1 in segs:
@@ -3875,10 +3899,27 @@ class Lidar:
                             q[0] - p[0]) + abs(q[1] - p[1]) < 0.001 else
                             " (X%.1f Y%.1f with the skew correction)" % (
                                 q[0], q[1])))
-            if ko_blocked is not None and ko_blocked(a, b):
-                raise gcmd.error(
-                    "LiDAR: the nozzle would cross a keep-out zone (X%.1f"
-                    " Y%.1f to X%.1f Y%.1f)" % (a[0], a[1], b[0], b[1]))
+            self._keep_out_check(gcmd, ko, a, b)
+
+    def _keep_out_check(self, gcmd, ko, a, b):
+        """Optional keep-out zones from a separate plugin (not part of
+        FreeTheBeam since 0.5.0), nozzle line a -> b: an object with
+        check_segment(p0_xy, p1_xy) that raises a command error, or the
+        older _blocked(a, b) that returns True."""
+        if ko is None:
+            return
+        check = getattr(ko, "check_segment", None)
+        if check is not None:
+            try:
+                check(a[:2], b[:2])
+            except self.printer.command_error as e:
+                raise gcmd.error("LiDAR: %s" % (e,))
+            return
+        blocked = getattr(ko, "_blocked", None)
+        if blocked is not None and blocked(a, b):
+            raise gcmd.error(
+                "LiDAR: the nozzle would cross a keep-out zone (X%.1f"
+                " Y%.1f to X%.1f Y%.1f)" % (a[0], a[1], b[0], b[1]))
 
     def _saved(self):
         sv = self.printer.lookup_object("save_variables", None)

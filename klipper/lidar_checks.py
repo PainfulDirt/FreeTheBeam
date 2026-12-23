@@ -12,6 +12,8 @@
 #
 # This file may be distributed under the terms of the GNU GPLv3 license.
 
+import re
+
 # a JSON number (bool is refused even though it is an int in Python)
 NUMBER = (int, float)
 
@@ -87,3 +89,32 @@ def nozzle_wait_script(current, target):
         return ("M104 S%.0f\nTEMPERATURE_WAIT SENSOR=extruder MAXIMUM=%.0f"
                 % (target, max(target + 5, 40)))
     return "M109 S%.0f" % (target,)
+
+
+# file names (moved from helper/lidar_service.py, which imports them back)
+_NAME_OK = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}\Z")
+
+
+class BadName(ValueError):
+    pass
+
+
+def safe_name(v, what="name"):
+    """A request value used as a file name under --data: only
+    [A-Za-z0-9_.-], no leading dot, no '/' (raises BadName)."""
+    v = str(v)
+    if not _NAME_OK.match(v) or ".." in v:
+        raise BadName("bad %s %r (allowed: A-Z a-z 0-9 _ . -, no leading"
+                      " dot)" % (what, v))
+    return v
+
+
+def valid_timing(t):
+    """True if t, a saved lidar_timing entry [period, latency, window
+    start, window end], is plausible: a period between 0.05 and 1 s and a
+    window that starts before it ends."""
+    try:
+        return (len(t) >= 4 and 0.05 < float(t[0]) < 1.0
+                and float(t[2]) < float(t[3]))
+    except (TypeError, ValueError):
+        return False

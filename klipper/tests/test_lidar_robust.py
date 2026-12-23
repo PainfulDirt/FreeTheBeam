@@ -5,6 +5,8 @@ after a failed scan end (L2). Run from the repo root:
 """
 import json
 import logging
+import os
+import socket
 import unittest
 
 from lidar_fixture import (Recorder, command_error, gcmd, make_lidar,
@@ -452,3 +454,171 @@ class TestNozzleWait(unittest.TestCase):
         self.assertTrue(waits, scripts)
         self.assertLess(waits[0], first_touch)
         self.assertFalse(any("M109 S150" in s for s in scripts), scripts)
+
+
+class TestTimingSaved(unittest.TestCase):
+    """A saved lidar_timing is used only when it is plausible (L8)."""
+
+    def _timing(self, t):
+        lidar, printer = make_lidar(
+            saved={"lidar_timing": {"direct": {"2": t}}})
+        return lidar._timing(2)
+
+    def test_timing_zero_period_falls_back(self):
+        self.assertEqual(self._timing([0, 0, 0.01, 0.12])[3], "config")
+
+    def test_timing_valid_used(self):
+        self.assertEqual(self._timing([0.2, 0, 0.01, 0.12]),
+                         (0.2, 0.01, 0.12, "LIDAR_TIMING"))
+
+    def test_timing_window_reversed_falls_back(self):
+        self.assertEqual(self._timing([0.2, 0, 0.12, 0.01])[3], "config")
+
+    def test_timing_garbage_falls_back(self):
+        self.assertEqual(self._timing(["x", 0, 0.01, 0.12])[3], "config")
+        self.assertEqual(self._timing([0.2, 0, 0.01])[3], "config")
+
+    def test_valid_timing(self):
+        self.assertTrue(lidar_checks.valid_timing([0.2, 0, 0.01, 0.12]))
+        self.assertFalse(lidar_checks.valid_timing([1.0, 0, 0.01, 0.12]))
+        self.assertFalse(lidar_checks.valid_timing([0.05, 0, 0.01, 0.12]))
+        self.assertFalse(lidar_checks.valid_timing(None))
+
+
+class TestCallRaw(unittest.TestCase):
+    """A request is not sent again after a timeout, nor ever for the
+    controls that act on the hardware (L11)."""
+
+    def setUp(self):
+        self.lidar, self.printer = make_lidar()
+        self.lidar._send = Recorder()
+
+    def test_call_raw_no_resend_after_timeout(self):
+        self.lidar._recv = Recorder(raises=socket.timeout("timeout"))
+        with self.assertRaises(command_error):
+            self.lidar._call_raw({"control": "get_point_cloud"})
+        self.assertEqual(len(self.lidar._send.calls), 1)
+
+    def test_call_raw_self_test_never_resent(self):
+        self.lidar._recv = Recorder(raises=ConnectionResetError("reset"))
+        with self.assertRaises(command_error):
+            self.lidar._call_raw({"control": "self_test"})
+        self.assertEqual(len(self.lidar._send.calls), 1)
+
+    def test_call_raw_resend_on_reset(self):
+        self.lidar._recv = Recorder(raises=ConnectionResetError("reset"))
+        with self.assertRaises(command_error):
+            self.lidar._call_raw({"control": "get_point_cloud"})
+        self.assertEqual(len(self.lidar._send.calls), 2)
+
+    def test_call_raw_reset_then_answer(self):
+        replies = [ConnectionResetError("reset"),
+                   (b'{"control": "get_point_cloud"}', 1.0)]
+
+        def recv(timeout=10.0):
+            r = replies.pop(0)
+            if isinstance(r, Exception):
+                raise r
+            return r
+        self.lidar._recv = recv
+        raw, t = self.lidar._call_raw({"control": "get_point_cloud"})
+        self.assertEqual(t, 1.0)
+        self.assertEqual(len(self.lidar._send.calls), 2)
+
+    def test_recv_timeout_is_socket_timeout(self):
+        # the real _recv: the timeout is told apart from a reset
+        lidar, printer = make_lidar()
+        del lidar._recv
+
+        class Sock:
+            def recv(self, n):
+                raise BlockingIOError()
+        lidar.sock = Sock()
+        with self.assertRaises(socket.timeout):
+            lidar._recv(0.0)
+
+
+class TestScanNames(unittest.TestCase):
+    """LIDAR_SCAN refuses a NAME that is not a plain file name (L13)."""
+
+    def test_lidar_scan_bad_name(self):
+        lidar, printer = make_lidar()
+        lidar._scan = Recorder(result=(0, 0.0))
+        lidar._scan_dwell = Recorder(result=(0, 0.0, 0))
+        with self.assertRaises(command_error) as cm:
+            run_command(printer, "LIDAR_SCAN", NAME="../x", X="100",
+                        Y0="50", Y1="60")
+        self.assertIn("bad name", str(cm.exception))
+        self.assertEqual(lidar._scan.calls, [])
+        self.assertEqual(lidar._scan_dwell.calls, [])
+        self.assertFalse(os.path.exists(os.path.join(lidar.data_dir,
+                                                     "..", "x.json")))
+
+    def test_save_bad_name(self):
+        lidar, printer = make_lidar()
+        with self.assertRaises(command_error) as cm:
+            lidar._save("../x", {"x": 1, "z": 1, "x_dir": 1, "ys": [],
+                                 "rows": []})
+        self.assertIn("bad name", str(cm.exception))
+
+    def test_service_safe_name_still_exported(self):
+        import lidar_service
+        self.assertEqual(lidar_service.safe_name("a.b"), "a.b")
+        self.assertIs(lidar_service.BadName, lidar_checks.BadName)
+        with self.assertRaises(lidar_checks.BadName):
+            lidar_checks.safe_name("../x")
+
+
+class TestCheckReach(unittest.TestCase):
+    """_check_reach asks keep_out.check_segment, the public API (W2)."""
+
+    def setUp(self):
+        self.lidar, self.printer = make_lidar()
+        self.ko = self.printer.lookup_object("keep_out")
+        self.ko._blocked = Recorder(raises=AssertionError("_blocked used"))
+        self.segs = [(100.0, 50.0, 100.0, 60.0), (100.0, 60.0, 120.0, 60.0)]
+
+    def test_check_reach_uses_check_segment(self):
+        self.lidar._check_reach(gcmd(self.printer), self.segs)
+        self.assertEqual(self.ko.calls, [((100.0, 50.0), (100.0, 60.0)),
+                                         ((100.0, 60.0), (120.0, 60.0))])
+        self.assertEqual(self.ko._blocked.calls, [])
+
+    def test_check_reach_laser_coordinates_to_nozzle(self):
+        z = 3.0
+        self.lidar._check_reach(gcmd(self.printer), self.segs[:1], z)
+        xo, yo = self.lidar._xo(z), self.lidar._yo(z)
+        (a, b), = self.ko.calls
+        self.assertAlmostEqual(a[0], 100.0 - xo)
+        self.assertAlmostEqual(a[1], 50.0 - yo)
+        self.assertAlmostEqual(b[1], 60.0 - yo)
+
+    def test_check_reach_zone_error_named(self):
+        self.ko.fail = "zone back_left"
+        with self.assertRaises(command_error) as cm:
+            self.lidar._check_reach(gcmd(self.printer), self.segs)
+        self.assertIn("back_left", str(cm.exception))
+        self.assertTrue(str(cm.exception).startswith("LiDAR: "))
+        self.assertEqual(len(self.ko.calls), 1)
+        self.assertEqual(self.ko._blocked.calls, [])
+
+    def test_check_reach_older_blocked_api(self):
+        # FreeTheBeam: a keep-out plugin with only _blocked(a, b) still works
+        class OldKeepOut:
+            def __init__(self):
+                self.calls = []
+
+            def _blocked(self, a, b):
+                self.calls.append((tuple(a[:2]), tuple(b[:2])))
+                return a[0] > 110.0 or b[0] > 110.0
+        old = OldKeepOut()
+        self.printer.add_object("keep_out", old)
+        self.lidar._check_reach(gcmd(self.printer), self.segs[:1])
+        with self.assertRaises(command_error) as cm:
+            self.lidar._check_reach(gcmd(self.printer), self.segs)
+        self.assertIn("keep-out zone", str(cm.exception))
+        self.assertEqual(len(old.calls), 3)
+
+    def test_check_reach_without_keep_out(self):
+        del self.printer.objects["keep_out"]
+        self.lidar._check_reach(gcmd(self.printer), self.segs)

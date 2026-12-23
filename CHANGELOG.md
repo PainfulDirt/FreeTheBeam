@@ -28,6 +28,16 @@ helper service, bridge, camera) and new checks around the print.
   `LIDAR_MESH_CALIBRATION`) wait for a hotter nozzle to cool to `touch_temp`
   + 5 °C first: Kalico's M109 under MPC does not wait while the nozzle
   cools, so the touches could start at print temperature.
+- A saved `lidar_timing` that can't be right (period outside 0.05-1 s, or
+  a frame window that ends before it starts) is ignored with a log line
+  instead of breaking every dwell scan.
+- A driver request that timed out is not sent again (the driver may still
+  be working on it); the self test and the camera photo are never sent
+  twice.
+- `LIDAR_SCAN NAME=` takes only `A-Z a-z 0-9 _ . -` without a leading dot
+  (the name becomes a file name in the data folder).
+- An optional keep-out plugin is asked through `check_segment(p0, p1)`
+  when it has one (the older `_blocked(a, b)` still works).
 
 ### Upgrading
 - New module `klipper/lidar_checks.py`, imported by `lidar.py`: link it

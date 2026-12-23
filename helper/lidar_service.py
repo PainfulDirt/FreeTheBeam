@@ -33,6 +33,8 @@ import threading
 import time
 
 import lidar   # the shared reduction / analysis code (lidar.py)
+# (lidar.py put its own directory, lidar_checks', on sys.path)
+from lidar_checks import safe_name, BadName  # noqa: E402
 
 ETX = b"\x03"
 NAN = float("nan")
@@ -116,23 +118,6 @@ class Middleware:
                 if not reused or time.monotonic() >= deadline:
                     break
         raise RuntimeError("no answer from the LiDAR driver (%s)" % (err,))
-
-
-_NAME_OK = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}\Z")
-
-
-class BadName(ValueError):
-    pass
-
-
-def safe_name(v, what="name"):
-    """A request value used as a file name under --data: only
-    [A-Za-z0-9_.-], no leading dot, no '/' (raises BadName)."""
-    v = str(v)
-    if not _NAME_OK.match(v) or ".." in v:
-        raise BadName("bad %s %r (allowed: A-Z a-z 0-9 _ . -, no leading"
-                      " dot)" % (what, v))
-    return v
 
 
 # request keys that end up in file names (checked before any command runs)
