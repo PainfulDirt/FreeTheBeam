@@ -14,7 +14,10 @@ URL = "http://127.0.0.1:7125"
 
 
 class MoonrakerError(Exception):
-    pass
+    def __init__(self, message, lines=()):
+        super().__init__(message)
+        # what a failed script printed before it failed
+        self.lines = list(lines)
 
 
 class Moonraker:
@@ -50,7 +53,7 @@ class Moonraker:
 
     def status(self):
         """{"klippy_state", "print_state"}, None when Moonraker doesn't
-        answer. print_state is None while Klippy can't say."""
+        answer. print_state is None when the print_stats query gave none."""
         try:
             klippy = self._call("/server/info")["klippy_state"]
         except (MoonrakerError, KeyError, TypeError):
@@ -59,30 +62,56 @@ class Moonraker:
         try:
             answer = self._call("/printer/objects/query?print_stats=state")
             state = answer["status"]["print_stats"]["state"]
-        except MoonrakerError as e:
-            # an HTTP error is Klippy not ready; anything else, no answer
-            if not isinstance(e.__cause__, urllib.error.HTTPError):
-                return None
-        except (KeyError, TypeError):
+        except (MoonrakerError, KeyError, TypeError):
             pass
         return {"klippy_state": klippy, "print_state": state}
 
     def idle(self) -> Optional[bool]:
-        """False while a print runs or is paused, None when unknown."""
+        """False while a print runs or is paused, None when unknown. A
+        Klippy that isn't ready prints nothing; a ready one must say."""
         status = self.status()
         if status is None:
             return None
+        if status["print_state"] is None and status["klippy_state"] == "ready":
+            return None
         return status["print_state"] not in ("printing", "paused")
+
+    def _field(self, path, key, *names):
+        """The list result[key] of path, each entry as a tuple of names."""
+        result = self._call(path)
+        try:
+            return [tuple(e[n] for n in names) for e in result[key]]
+        except (KeyError, TypeError) as e:
+            raise MoonrakerError("unexpected answer from %s%s: %r"
+                                 % (self.url, path, e)) from e
+
+    def _console(self):
+        return self._field("/server/gcode_store?count=200", "gcode_store",
+                           "time", "type", "message")
+
+    def _printed_since(self, before):
+        """The responses that came after the last entry of before. It is
+        looked up in the store, so no clock of this machine is involved;
+        gone from the store, everything there is newer."""
+        store = self._console()
+        if before and before[-1] in store:
+            last = len(store) - 1 - store[::-1].index(before[-1])
+            store = store[last + 1:]
+        return [message for _, kind, message in store if kind == "response"]
 
     def gcode(self, script, timeout=60) -> List[str]:
         """Run script; the console lines it printed."""
-        t0 = time.time()
-        self._call("/printer/gcode/script", {"script": script},
-                   timeout=timeout)
-        store = self._call("/server/gcode_store?count=200")
-        # 0.5 s of slack: the store's clock and t0 are read apart
-        return [e["message"] for e in store["gcode_store"]
-                if e["type"] == "response" and e["time"] >= t0 - 0.5]
+        before = self._console()
+        try:
+            self._call("/printer/gcode/script", {"script": script},
+                       timeout=timeout)
+        except MoonrakerError as e:
+            try:
+                e.lines = self._printed_since(before)
+            except MoonrakerError:
+                pass  # the script's error is the one to report
+            raise
+        return self._printed_since(before)
 
     def wait_ready(self, timeout=90, interval=1.0) -> bool:
         """Wait for Klippy to be ready, after a restart."""
@@ -94,6 +123,19 @@ class Moonraker:
             if time.monotonic() >= end:
                 return False
             time.sleep(interval)
+
+    def wait_restarted(self, timeout=90, interval=1.0, settle=10.0) -> bool:
+        """wait_ready() after a restart command: first up to settle seconds
+        for the old "ready" to go away, so it isn't taken for the new one. A
+        restart too quick to be seen just costs those seconds."""
+        end = time.monotonic() + timeout
+        seen_by = min(end, time.monotonic() + settle)
+        while time.monotonic() < seen_by:
+            status = self.status()
+            if status is None or status["klippy_state"] != "ready":
+                break
+            time.sleep(interval)
+        return self.wait_ready(max(0, end - time.monotonic()), interval)
 
     def add_webcam(self, name, url):
         """url is both the stream and the snapshot. An entry of the same
@@ -108,8 +150,8 @@ class Moonraker:
                    + urllib.parse.urlencode({"name": name}), method="DELETE")
 
     def webcams(self) -> List[str]:
-        return [w["name"]
-                for w in self._call("/server/webcams/list")["webcams"]]
+        return [name for name, in
+                self._field("/server/webcams/list", "webcams", "name")]
 
 
 def local_ip(peer="10.255.255.255") -> str:

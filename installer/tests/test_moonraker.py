@@ -39,6 +39,10 @@ class Handler(BaseHTTPRequestHandler):
             state = s.states.pop(0) if len(s.states) > 1 else s.states[0]
             return self.reply({"result": {"klippy_state": state}})
         if u.path == "/printer/objects/query":
+            if s.query_error:
+                return self.error(s.query_error, "Klippy request timed out")
+            if s.query_answer is not None:
+                return self.reply({"result": s.query_answer})
             if s.print_state is None:
                 return self.error(503, "Klippy Host not connected")
             assert u.query == "print_stats=state"
@@ -46,8 +50,12 @@ class Handler(BaseHTTPRequestHandler):
                 "print_stats": {"state": s.print_state}}}})
         if u.path == "/server/gcode_store":
             assert parse_qs(u.query) == {"count": ["200"]}
-            return self.reply({"result": {"gcode_store": s.store}})
+            if s.bad is not None:
+                return self.reply({"result": s.bad})
+            return self.reply({"result": {"gcode_store": s.store[-200:]}})
         if u.path == "/server/webcams/list":
+            if s.bad is not None:
+                return self.reply({"result": s.bad})
             return self.reply({"result": {"webcams": list(s.cams.values())}})
         self.error(404, "Not Found")
 
@@ -56,14 +64,18 @@ class Handler(BaseHTTPRequestHandler):
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         assert self.headers["Content-Type"] == "application/json"
         if self.path == "/printer/gcode/script":
+            script = body["script"]
+            s.scripts.append(script)
+            if s.roll_over:
+                del s.store[:]
+            now = s.clock()
+            s.store.append(
+                {"message": script, "time": now, "type": "command"})
+            s.store += [
+                {"message": "// %s %d" % (script, n), "time": now,
+                 "type": "response"} for n in (1, 2)]
             if s.script_error:
                 return self.error(400, s.script_error)
-            s.scripts.append(body["script"])
-            now = time.time()
-            s.store += [
-                {"message": body["script"], "time": now, "type": "command"},
-                {"message": "// first", "time": now, "type": "response"},
-                {"message": "// second", "time": now, "type": "response"}]
             return self.reply({"result": "ok"})
         if self.path == "/server/webcams/item":
             s.cams[body["name"]] = body
@@ -100,6 +112,12 @@ class Client(unittest.TestCase):
         s.print_state = "standby"
         s.garbage = False
         s.script_error = None
+        s.query_error = None
+        s.query_answer = None
+        s.bad = None
+        s.roll_over = False
+        # Moonraker's clock, an hour off this one
+        s.clock = lambda: time.time() - 3600
         s.scripts = []
         s.store = []
         s.cams = {}
@@ -140,16 +158,70 @@ class Client(unittest.TestCase):
 
     def test_gcode_returns_new_lines(self):
         self.server.store = [{"message": "// old", "type": "response",
-                              "time": time.time() - 100}]
+                              "time": self.server.clock()}]
         self.assertEqual(self.m.gcode("LIDAR_STATUS"),
-                         ["// first", "// second"])
+                         ["// LIDAR_STATUS 1", "// LIDAR_STATUS 2"])
         self.assertEqual(self.server.scripts, ["LIDAR_STATUS"])
 
+    def test_gcode_back_to_back(self):
+        for script in ("LIDAR_STATUS", "LIDAR_SETUP_CHECK"):
+            self.assertEqual(self.m.gcode(script),
+                             ["// %s 1" % script, "// %s 2" % script])
+
+    def test_gcode_store_rolled_over(self):
+        self.server.store = [{"message": "// old", "type": "response",
+                              "time": self.server.clock()}]
+        self.server.roll_over = True
+        self.assertEqual(self.m.gcode("A"), ["// A 1", "// A 2"])
+
     def test_gcode_http_error(self):
+        self.m.gcode("BEFORE")
         self.server.script_error = "Unknown command: LIDAR_STATUS"
         with self.assertRaises(moonraker.MoonrakerError) as c:
             self.m.gcode("LIDAR_STATUS")
         self.assertEqual(str(c.exception), "Unknown command: LIDAR_STATUS")
+        self.assertEqual(c.exception.lines,
+                         ["// LIDAR_STATUS 1", "// LIDAR_STATUS 2"])
+
+    def test_malformed_answers(self):
+        for bad in ({}, {"gcode_store": None}, {"gcode_store": [{}]},
+                    {"gcode_store": "x"}, []):
+            self.server.bad = bad
+            with self.assertRaises(moonraker.MoonrakerError, msg=bad):
+                self.m.gcode("A")
+        for bad in ({}, {"webcams": None}, {"webcams": [{}]},
+                    {"webcams": "x"}, []):
+            self.server.bad = bad
+            with self.assertRaises(moonraker.MoonrakerError, msg=bad):
+                self.m.webcams()
+
+    def test_idle_unknown_when_ready_and_query_fails(self):
+        for code, answer in ((500, None), (None, {"status": {}}),
+                             (None, {"status": {"print_stats": {}}})):
+            self.server.query_error = code
+            self.server.query_answer = answer
+            self.assertEqual(self.m.status(), {"klippy_state": "ready",
+                                               "print_state": None})
+            self.assertIsNone(self.m.idle(), (code, answer))
+
+    def test_wait_restarted(self):
+        self.server.states = ["ready", "ready", "startup", "startup", "ready"]
+        self.assertIs(self.m.wait_restarted(timeout=2, interval=0.01), True)
+        self.assertEqual(self.server.states, ["ready"])  # past "startup"
+
+    def test_wait_restarted_never_seen_down(self):
+        t0 = time.time()
+        self.assertIs(self.m.wait_restarted(timeout=2, interval=0.01,
+                                            settle=0.1), True)
+        self.assertGreaterEqual(time.time() - t0, 0.1)
+        self.assertLess(time.time() - t0, 0.6)
+
+    def test_wait_restarted_timeout(self):
+        self.server.states = ["error"]
+        t0 = time.time()
+        self.assertIs(self.m.wait_restarted(timeout=0.1, interval=0.01),
+                      False)
+        self.assertLess(time.time() - t0, 0.6)
 
     def test_gcode_unreachable(self):
         with self.assertRaises(moonraker.MoonrakerError):
