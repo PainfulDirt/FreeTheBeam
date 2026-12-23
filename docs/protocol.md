@@ -79,10 +79,15 @@ get_flow_detection_new get_first_floor_detect_new`
 Result codes seen: 0 ok, 4 no data, 101 LiDAR not ready, 102 the module
 refused, 103 missing/invalid parameters.
 
-In the 1.3.5.19 middleware `get_flow_detection_new`,
-`get_laser_auto_test_result`, `get_laser_offset_two_point` and
-`get_level_value` are stubs (they parse their arguments, then answer
-102/103); lidar-direct.py doesn't implement them.
+In the 1.3.5.19 middleware only two algorithms are real:
+`get_first_floor_detect_new` (below) and `get_laser_offset_0.2mm_new`, which
+runs Creality's separate `lidarCalib` program (an ICP match of a scanned
+test print, trimmed mean of the shifts). `get_flow_detection_new`,
+`get_laser_auto_test_result`, `get_laser_offset`, `get_laser_offset_0.2mm`,
+`get_laser_offset_two_point`, `get_select_line` and `get_level_value` are
+stubs (they parse their arguments, then answer 102/103), and
+`get_flow_detection` returns only the point cloud. lidar-direct.py doesn't
+implement them.
 
 ### Creality's first-layer check
 
