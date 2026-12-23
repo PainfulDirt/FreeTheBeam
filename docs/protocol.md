@@ -79,6 +79,34 @@ get_flow_detection_new get_first_floor_detect_new`
 Result codes seen: 0 ok, 4 no data, 101 LiDAR not ready, 102 the module
 refused, 103 missing/invalid parameters.
 
+In the 1.3.5.19 middleware `get_flow_detection_new`,
+`get_laser_auto_test_result`, `get_laser_offset_two_point` and
+`get_level_value` are stubs (they parse their arguments, then answer
+102/103); lidar-direct.py doesn't implement them.
+
+### Creality's first-layer check
+
+`get_first_floor_detect_new` (`scan1_path`, `scan2_path`, `gcode_path`) is
+the one algorithm left in the 1.3.5.19 middleware (traced with Ghidra,
+2026-12-23). master-server scans the first layer's bounding box twice, bare
+plate before printing and the printed layer after, toolhead at Z offset +
+10 mm, the Y axis sweeping at 20 mm/s in stripes 30 mm apart: level 2 and a
+frame every 150 ms up to 10000 mm2 (rows every 3 mm), 200 ms up to 22500,
+level 4 and 250 ms above. Per scan row the middleware fits a straight line
+through the bare plate, takes each printed point's distance from it, and
+calls the row:
+
+- missing: nothing more than 0.055 mm above the plate where the G-code has
+  a point within the row's X span +- 1 mm and Y +- 0.3 mm;
+- raised: 60 points or more at least 0.4 mm off the line;
+- ok otherwise.
+
+The print pauses (result 1) when a raised row's mean is above 1.8 mm, two
+rows are raised, raised rows are more than 10 % of the rows, or missing rows
+more than 50 %. So it passes anything but a mostly empty plate, and it does
+catch blobs and lifted plastic: FreeTheBeam's check reports the latter as
+`raised` ([first-layer.md](first-layer.md)).
+
 `create_ir_image` (`type` + `resolution`, both ints) + `get_an_ir_image`
 (`file_path`, `file_size`): pictures from the LiDAR's camera through the
 middleware. **Never type 0** (see the box at the top). Type 1 = raw 8-bit,

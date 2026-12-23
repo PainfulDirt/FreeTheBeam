@@ -62,6 +62,20 @@ When no object has any plastic and the bare-plate fit is good, the check
 says "nothing stuck" (those objects failed) even though there are too few
 cells for a clean measurement.
 
+**Raised** (a report, nothing acts on it, also when the measurement isn't
+clean): an object with at least 8 cells (~8 mm²) more than
+max(0.4 mm, 2 × the layer) above the plate (after the bias), anywhere in
+its outline: a blob, a curled corner or plastic dragged by the nozzle.
+Creality's own check (the 1.3.5.19 firmware) pauses the print on the same
+kind of finding (≥ 60 points of a scan row ≥ 0.4 mm off the bare plate,
+see [protocol.md](protocol.md#crealitys-first-layer-check)); on clean
+0.2 mm prints on the development printer the map tops out at
+0.34-0.40 mm in single cells.
+
+```
+  raised: PART_2, 14 cells above 0.40mm (highest 0.85mm): a blob, a curled corner or plastic on the nozzle? (report only)
+```
+
 ```
   verdicts - failed: PART_3; ok: PART_1, PART_2
 ```

@@ -481,6 +481,107 @@ class PrinterSide(unittest.TestCase):
         plan, said, _ = self.run_it({}, self.result())
         self.assertEqual(plan["bias"], 0.0)
 
+    def test_raised_line_both_paths(self):
+        r = self.result()
+        r["objects"][0].update(raised=12, raised_max=0.81)
+        r["raised"] = ["a"]
+        _, said, _ = self.run_it({}, r)
+        self.assertTrue(any("raised: a, 12 cells above 0.40mm (highest"
+                            " 0.81mm)" in m for m in said), said)
+        r["ok"], r["reason"] = False, "too few solid cells"
+        _, said, _ = self.run_it({}, r)
+        self.assertTrue(any("raised: a" in m for m in said), said)
+        # an older service: no raised key, no line
+        _, said, _ = self.run_it({}, self.result())
+        self.assertFalse(any("raised" in m for m in said), said)
+
+
+class Raised(unittest.TestCase):
+    """Plastic far above the layer in an outline (Creality's own check in
+    the 1.3.5.19 middleware: >= 60 points of a row >= 0.4mm off the plate):
+    res["raised"], per object raised / raised_max. A report only: the
+    verdicts don't change."""
+
+    def blob(self, x0, y0, w, hb):
+        def fn(x, y):
+            for o in ABC:
+                if o[0][0] <= x <= o[0][0] + 40 and \
+                        o[0][1] <= y <= o[0][1] + 40:
+                    if x0 <= x <= x0 + w and y0 <= y <= y0 + w:
+                        return hb
+                    return 0.2
+            return 0.0
+        return fn
+
+    def test_clean_layer_is_not_raised(self):
+        _, res, _ = case(0.20, noise=0.02)
+        self.assertEqual(res["raised"], [])
+        for o in res["objects"]:
+            self.assertEqual(o["raised"], 0)
+            self.assertIsNone(o["raised_max"])
+
+    def test_blob_in_the_middle(self):
+        res = case_fn(ABC, self.blob(180.0, 110.0, 6.0, 0.9))
+        self.assertEqual(res["raised"], ["o1"])
+        o = res["objects"][1]
+        self.assertGreaterEqual(o["raised"], L.FL_RAISED_CELLS)
+        self.assertAlmostEqual(o["raised_max"], 0.9, delta=0.03)
+        self.assertEqual(res["objects"][0]["raised"], 0)
+
+    def test_curled_corner_on_the_outline(self):
+        # at the edge (inside the erode margin) it still counts
+        res = case_fn(ABC, self.blob(240.0, 100.0, 4.0, 0.6))
+        self.assertEqual(res["raised"], ["o2"])
+
+    def test_a_few_cells_are_not_raised(self):
+        res = case_fn(ABC, self.blob(120.0, 120.0, 1.0, 0.9))
+        o = res["objects"][0]
+        self.assertGreater(o["raised"], 0)
+        self.assertLess(o["raised"], L.FL_RAISED_CELLS)
+        self.assertEqual(res["raised"], [])
+
+    def test_threshold_follows_the_layer(self):
+        # 0.6mm is raised for a 0.2mm layer, not for a 0.32mm one (2 x h)
+        def fn(h):
+            def f(x, y):
+                for o in ABC:
+                    if o[0][0] <= x <= o[0][0] + 40 and \
+                            o[0][1] <= y <= o[0][1] + 40:
+                        if 110 <= x <= 120 and 110 <= y <= 120:
+                            return 0.6
+                        return h
+                return 0.0
+            return f
+        self.assertEqual(case_fn(ABC, fn(0.2))["raised"], ["o0"])
+        self.assertEqual(case_fn(ABC, fn(0.32), h0=0.32)["raised"], [])
+
+    def test_bias_comes_off(self):
+        # the LiDAR reads 0.1mm high on this plate: 0.45 read = 0.35 true
+        def f(x, y):
+            for o in ABC:
+                if o[0][0] <= x <= o[0][0] + 40 and \
+                        o[0][1] <= y <= o[0][1] + 40:
+                    if 110 <= x <= 120 and 110 <= y <= 120:
+                        return 0.45
+                    return 0.3
+            return 0.0
+        self.assertEqual(case_fn(ABC, f, bias=0.1)["raised"], [])
+        self.assertEqual(case_fn(ABC, f)["raised"], ["o0"])
+
+    def test_not_ok_result_still_says_raised(self):
+        # one object, a narrow wall with a blob: too few solid cells
+        def f(x, y):
+            if 100 <= x <= 140 and 100 <= y <= 140:
+                if 118 <= x <= 124 and 118 <= y <= 124:
+                    return 1.5
+                return 0.0
+            return 0.0
+        res = case_fn([square(100, 100)], f)
+        self.assertFalse(res["ok"])
+        self.assertEqual(res["raised"], ["o0"])
+        self.assertAlmostEqual(res["objects"][0]["raised_max"], 1.5,
+                               delta=0.01)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

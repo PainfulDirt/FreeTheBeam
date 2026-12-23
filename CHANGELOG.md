@@ -78,6 +78,20 @@ helper service, bridge, camera) and new checks around the print.
   and nozzle as JSON (`export_path` in `[filament_store]`, default
   `filament_store_export.json` next to `printer.cfg`), e.g. for a script
   that writes slicer filament presets.
+- **Raised plastic in the first-layer check** (report only): an object with
+  at least 8 cells more than max(0.4 mm, 2 x the layer) above the plate
+  gets a `raised:` line (cells, highest point): a blob, a curled corner or
+  plastic dragged by the nozzle. Taken from Creality's own first-layer
+  check in the 1.3.5.19 firmware, which pauses on it; clean 0.2 mm prints
+  top out at 0.34-0.40 mm in single cells. Needs the new helper (`fl_analyze`
+  adds `raised`, `raised_max` per object and `raised`).
+- Driver: `open_flow` answers `over_temp` (and the temperature) when the
+  module is at 75 C or more: it streams anyway, the driver no longer treats
+  it as a failure. `get_module_info` has the module's own status and the
+  laser / fill light state (0x55 with `01`).
+- Driver: point-cloud replies carry `t0`, when the reply's first bytes
+  arrived (the reply takes ~6 bytes per point to send, so its end depends
+  on the point count).
 
 ### Changed
 - **Saved values are kept per filament and nozzle**: the key is
@@ -143,6 +157,9 @@ helper service, bridge, camera) and new checks around the print.
 - Helper: the LiDAR flow-band check reads only band files written for its
   own calibration job (`job` in the raw file's header); after a helper
   restart it could analyse another job's files.
+- Driver: after stream off the driver knew the laser as still on (the module
+  switches it off with the stream); `ambient_points` turned it back on in
+  the wrong order.
 
 ### Upgrading
 - The helper's `firstlayer/corrmap.json` of 0.6.0 (one map) is read as the

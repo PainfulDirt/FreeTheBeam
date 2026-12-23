@@ -161,7 +161,8 @@
 #       has the helper compute the thickness map (fl_analyze), heats up and
 #       puts the print back. Bed mesh off during both scans. Per object a
 #       verdict: failed (no plastic in its outline), borderline (coverage
-#       < 80 % or median < 0.7 x the height: report only), ok. With the
+#       < 80 % or median < 0.7 x the height: report only), ok; "raised"
+#       (>= 8 cells above max(0.4mm, 2 x the height): report only). With the
 #       First_Layer_Action switch on, failed objects are excluded
 #       (EXCLUDE_OBJECT) and the print pauses when none would be left or
 #       nothing stuck at all. First_Layer_Learn: half the error per print
@@ -1518,6 +1519,13 @@ FL_PRINTED_MIN = 0.15            # ... and above this x h, whatever the bias
 FL_NOISE_K = 3.0                 # ... and above this x the bare plate's rms
 FL_MIN_CELLS = 100               # fewer cells in an object: no verdict
 FL_WARN_COVER, FL_WARN_MED = 0.8, 0.7        # borderline below either
+# raised: plastic far above the layer in an object's outline (a blob, a
+# curled corner, plastic dragged by the nozzle). Creality's own check (the
+# 1.3.5.19 middleware) pauses at >= 60 points of a scan row >= 0.4mm off the
+# bare plate; on our clean 0.2mm prints the map tops out at 0.34-0.40mm,
+# single cells. Report only.
+FL_RAISED_MIN, FL_RAISED_K = 0.4, 2.0         # above max(these, K x h)
+FL_RAISED_CELLS = 8                           # ... in at least 8 cells
 
 
 def _fl_noplastic(o):
@@ -1570,11 +1578,16 @@ def _fl_objects(plan, where, tc, lp, ramp, h0, bias, erode, bare_rms):
     pulls the first term to zero, the cap keeps a noisy plate from lifting
     it above a good thin layer), coverage and the median of the printed ones (None
     without any); cells_all / any_in the same without the erode margin (the
-    outline may hold holes), rows_in the scan rows holding such a cell. One
-    pass over the cells. `ramp` x the position
-    along the line comes off (callers that already took it off pass 0)."""
+    outline may hold holes), rows_in the scan rows holding such a cell;
+    raised / raised_max the cells of the whole outline above
+    max(FL_RAISED_MIN, FL_RAISED_K x h0) + bias and the highest of them
+    (bias off; None without any). One pass over the cells. `ramp` x the
+    position along the line comes off (callers that already took it off
+    pass 0)."""
     n = len(plan["objects"])
     cin, call, many = [0] * n, [0] * n, [0] * n
+    hin, hmax = [0] * n, [None] * n
+    thr_hi = max(FL_RAISED_MIN, FL_RAISED_K * h0) + bias
     vals = [[] for i in range(n)]
     # (3 x rms is capped at half the layer: a noisy plate must not lift
     # the threshold above what a good thin layer reads)
@@ -1593,6 +1606,10 @@ def _fl_objects(plan, where, tc, lp, ramp, h0, bias, erode, bare_rms):
                 seen.add(k)
                 if v > thr:
                     many[k] += 1
+                    if v > thr_hi:
+                        hin[k] += 1
+                        if hmax[k] is None or v > hmax[k]:
+                            hmax[k] = v
                 if d >= erode:
                     cin[k] += 1
                     if v > thr:
@@ -1609,8 +1626,18 @@ def _fl_objects(plan, where, tc, lp, ramp, h0, bias, erode, bare_rms):
                      "coverage": round(len(w) / float(cin[i]), 4)
                      if cin[i] else 0.0,
                      "median": round(median(w), 4) if w else None,
+                     "raised": hin[i],
+                     "raised_max": round(hmax[i] - bias, 3)
+                     if hmax[i] is not None else None,
                      "verdict": None})
     return objs
+
+
+def fl_raised(objs):
+    """Names of the objects with a raised area (>= FL_RAISED_CELLS cells far
+    above the layer, see _fl_objects)."""
+    return [o["name"] for o in objs
+            if (o.get("raised") or 0) >= FL_RAISED_CELLS]
 
 
 def fl_analyze(plan, before, after, cell=0.5, erode=2.0, bare_gap=3.0,
@@ -1638,7 +1665,8 @@ def fl_analyze(plan, before, after, cell=0.5, erode=2.0, bare_gap=3.0,
     not clean only for lack of printed cells, with a good bare-plate fit and
     every measurable object without any plastic, nothing stuck:
     res["nothing_stuck"], those verdicts "failed" (res["ok"] is False below
-    50 cells). Returns (result, map)."""
+    50 cells). res["raised"]: the objects with plastic far above the layer
+    (fl_raised; also when not ok), a report. Returns (result, map)."""
     h0 = plan["height"]
     bias = plan.get("bias") or 0.0
     res = {"ok": False, "height": h0}
@@ -1795,7 +1823,8 @@ def fl_analyze(plan, before, after, cell=0.5, erode=2.0, bare_gap=3.0,
         stuck = _fl_stuck(objs, bare_rms)
         if stuck:
             _fl_set_stuck(objs)
-        res.update({"objects": objs, "clean": False, "nothing_stuck": stuck})
+        res.update({"objects": objs, "clean": False, "nothing_stuck": stuck,
+                    "raised": fl_raised(objs)})
         return res, None
     # The line reads plastic with a slope along the line that it doesn't
     # have on PEI (PLA: -0.9 um/mm against PEI, measured on 2026-10-29 by
@@ -1858,6 +1887,7 @@ def fl_analyze(plan, before, after, cell=0.5, erode=2.0, bare_gap=3.0,
         "cells": len(printed), "area_mm2": round(len(printed) * cell
                                                  * plan.get("step", 2.0), 1),
         "objects": objs, "clean": clean, "nothing_stuck": stuck,
+        "raised": fl_raised(objs),
         "tilt_um_per_100mm": [round(tilt[1] * 1e5, 1),
                               round(tilt[2] * 1e5, 1)] if tilt else None,
         # slope along the laser line taken off (um/mm), fitted or not
@@ -7393,6 +7423,7 @@ class Lidar:
             if res.get("nothing_stuck"):
                 gcmd.respond_info("  nothing stuck: " + self.FL_STUCK_TEXT)
                 self._fl_say_verdicts(gcmd, res)
+            self._fl_say_raised(gcmd, res, fl["height"])
             return res
         bias = self._fl_apply_bias(res, plate, key)
         h = fl["height"]
@@ -7422,6 +7453,7 @@ class Lidar:
         if res.get("nothing_stuck"):
             gcmd.respond_info("  nothing stuck: " + self.FL_STUCK_TEXT)
         self._fl_say_verdicts(gcmd, res)
+        self._fl_say_raised(gcmd, res, h)
         self._fl_feedback(gcmd, res, meta["z_offset"], self._fl_status()[1])
         if res.get("html"):
             gcmd.respond_info("  report: %s on the helper" % (res["html"],))
@@ -7447,6 +7479,21 @@ class Lidar:
             if n:
                 groups.append("%s: %s" % (label, ", ".join(n)))
         gcmd.respond_info("  verdicts - " + "; ".join(groups))
+
+    def _fl_say_raised(self, gcmd, res, h):
+        """One line per object with plastic far above the layer (fl_raised):
+        a blob, a curled corner or plastic dragged by the nozzle. A report;
+        nothing acts on it."""
+        by = dict((o.get("name"), o) for o in res.get("objects") or [])
+        for name in res.get("raised") or []:
+            o = by.get(name) or {}
+            gcmd.respond_info(
+                "  raised: %s, %d cells above %.2fmm (highest %s): a blob,"
+                " a curled corner or plastic on the nozzle? (report only)" % (
+                    name, o.get("raised") or 0,
+                    max(FL_RAISED_MIN, FL_RAISED_K * h),
+                    "%.2fmm" % o["raised_max"]
+                    if o.get("raised_max") is not None else "?"))
 
     # the laser line's slope along itself on plastic (fl_analyze's line ramp,
     # um/mm, PLA ~ -0.9): the last FL_RAMP_KEEP fits per filament; their
