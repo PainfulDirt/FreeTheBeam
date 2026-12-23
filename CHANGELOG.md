@@ -7,6 +7,12 @@ between minor versions).
 
 ## [Unreleased]
 
+### Added
+- **Installer** (`install.sh`): sets up a K1 with Simple AF, a Klipper host
+  or a K1's helper computer from a few questions (plugin, driver, helper,
+  `[lidar]`, macros, Moonraker), with `upgrade`, `uninstall`, `check` and
+  `--dry-run`. [Details](docs/install.md).
+
 ### Fixed
 - Pre-flight, soak and purge check with a skew correction: a move from
   where the toolhead stood took the toolhead's skew-corrected position as

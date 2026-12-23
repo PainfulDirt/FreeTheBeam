@@ -1,5 +1,8 @@
 # Install: the LiDAR on another Klipper printer
 
+> `install.sh` does these steps for you: see [install.md](install.md). This
+> page describes the manual install.
+
 The Creality LiDAR module is a USB device, so it can be mounted on any
 Cartesian or CoreXY printer that runs Klipper (or Kalico). This guide covers
 mounting it, installing the driver on the Klipper host, and the first

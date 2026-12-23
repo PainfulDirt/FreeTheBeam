@@ -81,6 +81,28 @@ nozzle-touch command. `LIDAR_SETUP_CHECK` shows what your setup can do.
 
 ## Installation
 
+`install.sh` asks a few questions about your printer and sets up the plugin,
+the driver, the helper service and the config. On a K1 with Simple AF, as
+root:
+
+```
+git clone https://github.com/PainfulDirt/FreeTheBeam.git /usr/data/FreeTheBeam
+sh /usr/data/FreeTheBeam/install.sh
+```
+
+On a Klipper host (Pi or PC), with the module on its USB:
+
+```
+git clone https://github.com/PainfulDirt/FreeTheBeam.git ~/FreeTheBeam
+sudo sh ~/FreeTheBeam/install.sh
+```
+
+On a K1's helper computer, from a checkout:
+`sudo sh install.sh helper K1_IP`. The questions, upgrade, uninstall and
+troubleshooting: [docs/install.md](docs/install.md).
+
+Manual install:
+
 | You want to | Use | Guide |
 |---|---|---|
 | Read profiles from the module on any Linux machine | `driver/` | [install-generic](docs/install-generic.md) |

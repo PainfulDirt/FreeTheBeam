@@ -1,5 +1,8 @@
 # Install: K1 Max with Simple AF (Pellcorp) and Kalico
 
+> `install.sh` does these steps for you: see [install.md](install.md). This
+> page describes the manual install.
+
 This is the setup FreeTheBeam is developed on. You need Kalico (for
 `gcode_shell_command` and the plugin loader) and root SSH access to the
 printer. Tested on Simple AF's Kalico builds `aug2026` (v2026.08.00-35) and

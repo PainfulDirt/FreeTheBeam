@@ -1,5 +1,8 @@
 # Install: the helper service
 
+> `install.sh` does these steps for you: see [install.md](install.md). This
+> page describes the manual install.
+
 A second Linux computer (a Raspberry Pi 4 with 1 GB is plenty) does the
 captures and the analysis, so the printer's CPU and RAM stay free for
 Klipper. Only LiDAR data takes this path; Klipper stays on the printer.
