@@ -86,6 +86,11 @@ helper service, bridge, camera) and new checks around the print.
 - Helper: the `SKEW_SCAN` strips it keeps until `SKEW_CALIBRATE` are
   bounded (at most 2000 rows in a set and 4 sets, rows as float32: ~2.3 kB
   instead of ~18 kB a row).
+- The bridge (`helper/lidar-bridge.py`) survives an error from `accept()`
+  or a socket option (it exited, and the helper lost the LiDAR until the
+  next `LIDAR_DRIVER`), and `k1max/lidar-start.sh` keeps it running in a
+  supervisor loop (started again 5 s after it exits). New option
+  `--bind ADDR`.
 - Helper: the service refuses to start without `--allow ADDR` or
   `--allow-any` (it accepted any client when no `--allow` was given), and
   `--listen` defaults to `127.0.0.1:7131`. A request line over 4 MB is
@@ -102,6 +107,8 @@ helper service, bridge, camera) and new checks around the print.
 ### Upgrading
 - The helper's `firstlayer/corrmap.json` of 0.6.0 (one map) is read as the
   plate `unknown`; it is rewritten per plate at the next check.
+- K1 with a helper: run `LIDAR_DRIVER` once after updating, so the bridge
+  is started under its supervisor loop.
 - To use the pre-flight: add `_LIDAR_PREFLIGHT {rawparams}` to START_PRINT
   after homing and heating the bed, before the mesh, and copy the new
   `_LIDAR_START_PRINT_MESH` and `_LIDAR_PRINT_SCAN` (they skip the LiDAR

@@ -7,7 +7,8 @@
 # Optional: LIDAR_HELPER=<ip> in the environment, or that IP alone in a file
 # k1max/helper-ip (the Klipper shell command has no environment), starts
 # helper/lidar-bridge.py so a helper computer (helper/lidar_service.py) can
-# reach the driver.
+# reach the driver. A supervisor loop keeps the bridge running (started
+# again 5 s after it exits) while /tmp/lidar-bridge.run exists.
 #
 # No helper computer: with `service: 127.0.0.1:<port>` and
 # `service_local: True` in the [lidar] section (any *.cfg in the config
@@ -49,8 +50,22 @@ stop() {
     [ -n "$P" ] && kill -9 $P 2> /dev/null
     echo "lidar-start: stopped $1"
 }
+# PIDs of the bridge's supervisor loop (its command line names the flag file)
+supervisor_pids() {
+    for p in $(pgrep -f lidar-bridge.run); do
+        [ "$p" = "$$" ] || [ "$p" = "$PPID" ] && continue
+        echo "$p"
+    done
+}
+# with LIDAR_START_LIB set only the functions are defined (tests)
+[ -n "${LIDAR_START_LIB:-}" ] && return 0
 if [ "$1" = "restart" ]; then
     stop lidar-direct.py
+    # the supervisor first, so it doesn't start the bridge again
+    rm -f /tmp/lidar-bridge.run
+    for p in $(supervisor_pids); do
+        kill "$p" 2> /dev/null
+    done
     stop lidar-bridge.py
     stop lidar_service.py
 fi
@@ -96,10 +111,19 @@ else
     fi
 fi
 # forward the driver to the helper computer that runs lidar_service.py
-# (helper/): only that address may connect
+# (helper/): only that address may connect; the supervisor loop starts the
+# bridge again 5 s after it exits
 [ -n "$LIDAR_HELPER" ] || LIDAR_HELPER=$(cat "$C/helper-ip" 2>/dev/null)
-if [ -n "$LIDAR_HELPER" ] && [ -z "$(pids_of lidar-bridge.py)" ]; then
-    setsid python3 $R/helper/lidar-bridge.py 7130 $LIDAR_HELPER < /dev/null > /dev/null 2>&1 &
+if [ -n "$LIDAR_HELPER" ]; then
+    touch /tmp/lidar-bridge.run
+    if [ -z "$(supervisor_pids)" ]; then
+        # $3: the helper address(es), split into arguments on purpose
+        # shellcheck disable=SC2016,SC2086  # expanded by the inner sh
+        setsid sh -c 'while [ -f /tmp/lidar-bridge.run ]; do
+                python3 -B "$1/lidar-bridge.py" "$2" $3; sleep 5
+            done' lidar-bridge.run "$R/helper" 7130 "$LIDAR_HELPER" \
+            < /dev/null > /dev/null 2>&1 &
+    fi
 fi
 # the analysis service on this printer: [lidar] service: 127.0.0.1:<port>
 # with service_local: True
