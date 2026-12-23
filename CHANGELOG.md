@@ -57,7 +57,8 @@ helper service, bridge, camera) and new checks around the print.
   says when the plate on the bed needs 4x more or less than the one named.
 - `notify_macro` in `[lidar]` (default `_NOTIFY`): your own macro, called as
   `<macro> MSG="..." LEVEL=info|warn|error` for LiDAR warnings, e.g. a
-  failed pre-flight; nothing happens when the macro doesn't exist.
+  failed pre-flight; nothing happens when the macro doesn't exist. G-code
+  comment characters and backslashes are taken out of the message.
 - Status fields `preflight_ok`, `preflight_reason`, `plate_clear`,
   `soak_failed`, `module_temp` (the last module temperature read).
 - `LIDAR_SCAN` sets `last_result`: where it scanned, the rows, the

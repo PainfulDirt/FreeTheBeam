@@ -128,7 +128,7 @@ Full list with comments: [`config/generic.cfg`](../config/generic.cfg).
 | `dwell_settle`, `dwell_margin` | 0.05, 0.015 | dwell scan timing (K1 Max: 0.03, 0.01) |
 | `camera` | True when `x_dir` is -1 | camera calibrations with the helper ([camera.md](camera.md)); the analysis assumes the K1 Max mounting |
 | `soak_fallback_gcode` | none | G-code `LIDAR_SOAK` runs when the LiDAR can't soak, e.g. your own probe soak (not the macro that calls `LIDAR_SOAK`) |
-| `notify_macro` | `_NOTIFY` | your own macro for warnings, e.g. a phone notification: called as `<macro> MSG="..." LEVEL=info\|warn\|error` only when it exists; empty = never |
+| `notify_macro` | `_NOTIFY` | your own macro for warnings, e.g. a phone notification: called as `<macro> MSG="..." LEVEL=info\|warn\|error` only when it exists; empty = never. In the message `"` becomes `'`, `;` becomes `,`, `\` becomes `/`, and `#` and `*` are dropped (G-code comment characters) |
 
 ## Status (`printer.lidar`)
 

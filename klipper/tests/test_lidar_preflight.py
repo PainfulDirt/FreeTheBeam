@@ -327,6 +327,15 @@ class TestNotify(_PreflightCase):
         self.assertEqual(lidar.notify_macro, "")
         self.assertEqual(self.lidar.notify_macro, "_NOTIFY")
 
+    def test_notify_strips_comment_chars(self):
+        # an older G-code parser cuts the line at ; # or * (the LEVEL=
+        # after it would be lost); a trailing backslash would escape the
+        # closing quote
+        self.printer.add_object("gcode_macro _NOTIFY", _Macro())
+        self.lidar._notify("a; b #2 c*d e\\", "warn")
+        self.assertEqual(self.gcode.scripts,
+                         ['_NOTIFY MSG="a, b 2 c d e/" LEVEL=warn'])
+
     def test_notify_never_raises(self):
         self.printer.add_object("gcode_macro _NOTIFY", _Macro())
         self.gcode.run_script_from_command = Recorder(
