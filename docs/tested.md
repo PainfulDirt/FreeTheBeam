@@ -88,6 +88,24 @@ offline tests of both API shapes.
 | `LIDAR_MESH_CALIBRATION` at 60 °C (load cell touches via `PROBE PROBE=load_cell_probe`) | 2026-12-06 | ran through and saved; X -69 ± 8, Y +7.3 ± 3.3 µm/100 mm |
 | LiDAR mesh in START_PRINT | 2026-12-06, one print | level 2 adaptive, 8x5 points in 18 s; print completed, no Klipper timer errors |
 
+## 0.7.0
+
+The print checks below ran in the development printer's copy of the plugin
+(the code FreeTheBeam 0.7.0 was ported from); the 2026-12-23 additions were
+deployed there the same way and checked on the K1 Max without moving it.
+
+| Feature | Tested | Result |
+|---|---|---|
+| `LIDAR_PREFLIGHT` in START_PRINT | 2026-12-21/22, two prints | OK (module 34.2 / 43.6 °C, coverage 0.97 / 1.00) |
+| `LIDAR_SOAK` in START_PRINT | 2026-12-22, one print | settled after 3 checks in 113 s (largest change 0.006 mm, module 44 °C) |
+| `LIDAR_PLATE_CHECK`, `LIDAR_PURGE_CHECK`, `LIDAR_LAYER_CHECK`, `LIDAR_TREND`, learned map per plate | offline tests | not yet seen in a print |
+| Driver: module status, laser and fill-light state (0x55 `01`), `over_temp_c` | 2026-12-23 | `LIDAR_STATUS` shows them; the laser state follows `open_flow` / `close_flow` (module GPIO) |
+| Driver: `t0` in point-cloud replies | 2026-12-23 | present and before `t` (bed out of range: empty frames, 0.2 ms apart) |
+| Module watch (`lidar_module`) | 2026-12-23 | saved at the first `LIDAR_STATUS`; another module or a recalibration tested offline |
+| Over-temperature warning | offline tests | the module stayed at 43 °C |
+| `LIDAR_TIMING` from `t0` | offline tests | not yet run on the printer: values saved before 0.7.0 keep counting from `t` |
+| Raised plastic in the first-layer check | offline tests + 4 real first-layer maps | 0 / 0 / 0 / 1 cells above 0.4 mm on clean 0.2 mm prints (8 needed) |
+
 ## Not tested
 
 - Any other printer, LiDAR firmware or firmware stack. Since 0.3.0 the code

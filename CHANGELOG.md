@@ -7,9 +7,16 @@ between minor versions).
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-23
+
 Brings FreeTheBeam up to the development K1 Max's state of 2026-12-21: the
 fixes of a review of the LiDAR code (service replies, laser, meshes, timing,
-helper service, bridge, camera) and new checks around the print.
+helper service, bridge, camera) and new checks around the print. Plus what
+another pass over the module firmware and Creality's 1.3.5.19 software
+turned up (Ghidra, 2026-12-23): the module's over-temperature reply, its
+laser state, the reply's start time for frame timing, a raised-plastic
+report taken from Creality's own first-layer check, and how Creality's
+first-layer, LiDAR PA and camera PA checks work (docs/protocol.md).
 
 ### Added
 - **`LIDAR_PREFLIGHT`**: checks the LiDAR before a print (service ping,
@@ -686,7 +693,8 @@ First public release.
 - Helper service for a second computer, K1 Max boot script, protocol, pinout
   and install docs, offline tests with a fake module.
 
-[Unreleased]: https://github.com/PainfulDirt/FreeTheBeam/compare/v0.6.0...HEAD
+[Unreleased]: https://github.com/PainfulDirt/FreeTheBeam/compare/v0.7.0...HEAD
+[0.7.0]: https://github.com/PainfulDirt/FreeTheBeam/compare/v0.6.0...v0.7.0
 [0.6.0]: https://github.com/PainfulDirt/FreeTheBeam/compare/v0.5.2...v0.6.0
 [0.5.2]: https://github.com/PainfulDirt/FreeTheBeam/compare/v0.5.1...v0.5.2
 [0.5.1]: https://github.com/PainfulDirt/FreeTheBeam/compare/v0.5.0...v0.5.1

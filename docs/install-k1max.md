@@ -23,7 +23,7 @@ ln -sf /usr/data/FreeTheBeam/klipper/lidar_checks.py /usr/data/klipper/klippy/pl
 ln -sf /usr/data/FreeTheBeam/klipper/filament_store.py /usr/data/klipper/klippy/plugins/filament_store.py
 ```
 
-`lidar_checks.py` holds checks that `lidar.py` imports (added after 0.6.0):
+`lidar_checks.py` holds checks that `lidar.py` imports (since 0.7.0):
 link it too, or Klipper doesn't load `lidar.py` when it is a copy.
 
 `filament_store.py` keeps the values the LiDAR saves per filament (flow,

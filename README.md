@@ -37,8 +37,8 @@ and LiDAR-measured calibrations.
   the print pauses when nothing stuck. It can learn the Z offset per
   filament; flow, Z offset and PA are kept per filament (`filament_store.py`,
   with aliases). [Details](docs/first-layer.md).
-- **Print checks** (hooks for START_PRINT and the layer change, each off
-  by default). A pre-flight check of the LiDAR before a print
+- **Print checks** (since 0.7.0; hooks for START_PRINT and the layer
+  change, each off by default). A pre-flight check of the LiDAR before a print
   (`LIDAR_PREFLIGHT`; a failure only skips the LiDAR steps), debris on the
   plate from the print's own scans (`LIDAR_PLATE_CHECK`), a bed soak that
   waits until the heated bed stops moving (`LIDAR_SOAK`), a purge patch
