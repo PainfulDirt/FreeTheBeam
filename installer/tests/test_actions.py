@@ -651,6 +651,85 @@ class Undo(Base):
         self.assertTrue(real[0].startswith(FTB + "/macros.cfg"), real)
         self.assertFalse(os.path.exists(self.real(ASVC)))
 
+    def dry_and_real(self, record):
+        """(lines, left) of a dry-run undo, then of the real one."""
+        del self.lines[:]
+        now = fakeroot.snapshot(self.root)
+        dry = self.undo(record, dry_run=True)
+        self.assertEqual(fakeroot.snapshot(self.root), now)
+        dry_lines = list(self.lines)
+        del self.lines[:]
+        real = self.undo(record)
+        return (dry_lines, dry), (list(self.lines), real)
+
+    def test_dry_run_undo_of_a_folder_move(self):
+        x, y = CFG + "/x", CFG + "/y"
+        before = self.snap()
+        p = self.plan()
+        p.write(x + "/a.cfg", "[a]\n")
+        p.move(x, y)
+        dry, real = self.dry_and_real(p.record)
+        self.assertEqual(dry, (["would move %s back to %s" % (y, x),
+                                "would remove %s/a.cfg" % (x,),
+                                "would remove %s/" % (x,)], []))
+        self.assertEqual(real, (["moved %s back to %s" % (y, x),
+                                 "removed %s/a.cfg" % (x,),
+                                 "removed %s/" % (x,)], []))
+        self.assertEqual(self.snap(), before)
+
+    def test_dry_run_undo_of_a_folder_remove(self):
+        x = CFG + "/x"
+        before = self.snap()
+        p = self.plan()
+        p.write(x + "/a.cfg", "[a]\n")
+        p.remove(x)
+        dry, real = self.dry_and_real(p.record)
+        self.assertEqual(dry, (["would restore %s from %s" % (x, BACKUP + x),
+                                "would remove %s/a.cfg" % (x,),
+                                "would remove %s/" % (x,)], []))
+        self.assertEqual(real, (["restored %s" % (x,),
+                                 "removed %s/a.cfg" % (x,),
+                                 "removed %s/" % (x,)], []))
+        self.assertEqual(self.snap(), before)
+
+    def test_dry_run_undo_makes_the_folders_a_restore_makes(self):
+        d, other = CFG + "/d", os.path.join(self.repo, "other.py")
+        with open(other, "w") as f:
+            f.write("# other\n")
+        before = self.snap()
+        old = self.plan()
+        old.link(self.src["lidar.py"], d + "/l.py")
+        up = self.plan(stamp="20261224-000000")
+        up.link(other, d + "/l.py", replace=True)
+        # the user deletes the folder: the restore makes it again
+        shutil.rmtree(self.real(d))
+        backup = FTB + "/backup/20261224-000000" + d + "/l.py"
+        dry, real = self.dry_and_real(old.record + up.record)
+        self.assertEqual(dry, (["would restore %s/l.py from %s" % (d, backup),
+                                "would remove link %s/l.py" % (d,),
+                                "would remove %s/" % (d,)], []))
+        self.assertEqual(real, (["restored %s/l.py" % (d,),
+                                 "removed link %s/l.py" % (d,),
+                                 "removed %s/" % (d,)], []))
+        self.assertEqual(self.snap(), before)
+
+    def test_dry_run_undo_makes_the_folders_a_move_makes(self):
+        a, c = CFG + "/a", CFG + "/c.cfg"
+        before = self.snap()
+        p = self.plan()
+        p.write(a + "/b.cfg", "[b]\n")
+        p.move(a + "/b.cfg", c)
+        # the user removes the empty folder: moving back makes it again
+        os.rmdir(self.real(a))
+        dry, real = self.dry_and_real(p.record)
+        self.assertEqual(dry, (["would move %s back to %s/b.cfg" % (c, a),
+                                "would remove %s/b.cfg" % (a,),
+                                "would remove %s/" % (a,)], []))
+        self.assertEqual(real, (["moved %s back to %s/b.cfg" % (c, a),
+                                 "removed %s/b.cfg" % (a,),
+                                 "removed %s/" % (a,)], []))
+        self.assertEqual(self.snap(), before)
+
     def test_undo_leaves_a_link_in_place_of_a_new_file(self):
         p = self.plan()
         p.write(LIDAR_CFG, "[lidar]\n")

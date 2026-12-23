@@ -638,11 +638,25 @@ class _View:
     def text(self, real):
         return self.read(real).decode("utf-8", "surrogateescape")
 
+    def lay_parents(self, real):
+        """Lay the folders above real that are not there, as _makedirs
+        would make them."""
+        missing = []
+        d = os.path.dirname(real)
+        while self.kind(d) is None and os.path.dirname(d) != d:
+            missing.append(d)
+            d = os.path.dirname(d)
+        for m in reversed(missing):
+            self.lay(m, ("dir", []))
+
     def listdir(self, real):
+        """The names in the folder real: what is on disk, or in what was
+        laid over it, and what was laid over in it since."""
         hit, t = self._over(real)
         if hit:
-            return [n for n, _ in t[1]] if t and t[0] == "dir" else []
-        names = set(os.listdir(real))
+            names = set(n for n, _ in t[1]) if t and t[0] == "dir" else set()
+        else:
+            names = set(os.listdir(real))
         for p, t in self.over.items():
             if os.path.dirname(p) == real:
                 if t is None:
@@ -747,7 +761,9 @@ class _Undo:
         self.say("restored %s" % (path,),
                  "would restore %s from %s" % (path, backup))
         if self.dry_run:
-            self.v.lay(real, self.v.tree(breal))
+            tree = self.v.tree(breal)
+            self.v.lay_parents(real)
+            self.v.lay(real, tree)
         else:
             if os.path.lexists(real):
                 _remove(real)
@@ -755,7 +771,9 @@ class _Undo:
 
     def _move(self, rd, rs):
         if self.dry_run:
-            self.v.lay(rs, self.v.tree(rd))
+            tree = self.v.tree(rd)
+            self.v.lay_parents(rs)
+            self.v.lay(rs, tree)
             self.v.lay(rd, None)
         else:
             _makedirs(os.path.dirname(rs))
