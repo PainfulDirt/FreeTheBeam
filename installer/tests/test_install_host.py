@@ -14,6 +14,7 @@ RULE = "/etc/udev/rules.d/60-creality-lidar.rules"
 DIRECT = "/etc/systemd/system/lidar-direct.service"
 HELPER = "/etc/systemd/system/lidar-helper.service"
 ASVC = "/home/pi/printer_data/moonraker.asvc"
+UPDATE = "/etc/systemd/system/freethebeam.service"
 
 
 class Host(installbase.Base):
@@ -336,6 +337,53 @@ class Host(installbase.Base):
         i = len(calls) - 1 - calls[::-1].index("systemctl daemon-reload")
         self.assertIn("systemctl restart lidar-direct", calls[i:])
         self.assertIn("systemctl restart lidar-helper", calls[i:])
+
+    def test_host_update_unit(self):
+        # Moonraker's update manager restarts "freethebeam" after an update
+        # (managed_services takes only klipper, moonraker or the entry's own
+        # name): a oneshot unit that restarts the driver and the helper
+        self.install()
+        unit = self.read(UPDATE)
+        self.assertIn("\nType=oneshot\n", unit)
+        self.assertIn("\nExecStart=/bin/systemctl try-restart"
+                      " lidar-direct.service lidar-helper.service\n", unit)
+        self.assertEqual(self.read(ASVC).splitlines().count("freethebeam"), 1)
+        self.install()
+        self.assertEqual(self.read(ASVC).splitlines().count("freethebeam"), 1)
+        self.assertEqual(self.run_cli("uninstall", "--yes"), 0, self.text())
+        self.assertFalse(os.path.exists(self.real(UPDATE)))
+        self.assertNotIn("freethebeam", self.read(ASVC).splitlines())
+
+    def test_host_update_unit_without_helper(self):
+        # try-restart of a unit that isn't there fails: only ours
+        answers = os.path.join(self.tmp, "a.json")
+        with open(answers, "w") as f:
+            json.dump({"helper": "none"}, f)
+        self.install("--answers", answers)
+        self.assertIn("\nExecStart=/bin/systemctl try-restart"
+                      " lidar-direct.service\n", self.read(UPDATE))
+
+    def test_host_moonraker_restarted_when_its_config_changes(self):
+        # Moonraker reads its config only when it starts: the update
+        # manager entry needs a restart of Moonraker (its own API)
+        self.install()
+        self.assertEqual(self.mr.server_restarts, 1)
+        self.assertIn("restarting Moonraker", self.text())
+        self.install()          # nothing changed: no restart
+        self.assertEqual(self.mr.server_restarts, 1)
+        self.assertEqual(self.run_cli("uninstall", "--yes"), 0, self.text())
+        self.assertEqual(self.mr.server_restarts, 2)
+
+    def test_host_moonraker_not_restarted_while_printing(self):
+        self.mr.print_state = "printing"
+        self.install()
+        self.assertEqual(self.mr.server_restarts, 0)
+        self.assertIn("restart Moonraker after the print", self.text())
+
+    def test_host_moonraker_not_restarted_with_no_restart(self):
+        self.install("--no-restart")
+        self.assertEqual(self.mr.server_restarts, 0)
+        self.assertIn("restart Moonraker", self.text())
 
     def test_host_printing_driver_not_restarted(self):
         self.mr.print_state = "printing"

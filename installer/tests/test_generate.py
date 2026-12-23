@@ -331,7 +331,9 @@ class Moonraker(unittest.TestCase):
     def test_moonraker_host_services(self):
         env, a = machine("pi")
         texts, notes = generate.files(env, a, REPO)
-        self.assertIn("managed_services: klipper lidar-direct lidar-helper",
+        # Moonraker takes klipper, moonraker or the entry's own name only:
+        # freethebeam.service restarts the driver and the helper
+        self.assertIn("managed_services: klipper freethebeam\n",
                       texts["moonraker.conf"])
         self.assertIn("path: " + REPO, texts["moonraker.conf"])
         env, a = machine("k1")
@@ -356,8 +358,8 @@ class Moonraker(unittest.TestCase):
             {"x_offset": 30, "y_offset": 0, "mount_height": 20.5},
             interactive=False, out=quiet))
         conf = generate.files(env, a, REPO)[0]["moonraker.conf"]
-        self.assertIn("\nmanaged_services: klipper-2 lidar-direct"
-                      " lidar-helper\n", conf)
+        # Moonraker maps "klipper" to its own instance's unit (klipper-2)
+        self.assertIn("\nmanaged_services: klipper freethebeam\n", conf)
 
     def test_no_update_manager(self):
         env, a = machine("k1", update_manager=False)

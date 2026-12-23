@@ -179,6 +179,47 @@ def _failed(env, plan, e, out):
     return 2
 
 
+def moonraker_changed(env, record):
+    """Whether record (actions) changed Moonraker's config: its include of
+    freethebeam/moonraker.conf, or that file."""
+    ours = env.ftb_dir + "/moonraker.conf"
+    for e in record:
+        if not isinstance(e, dict):
+            continue
+        if e.get("op") in ("add_line", "remove_line") and \
+                e.get("path") == env.moonraker_conf:
+            return True
+        if e.get("op") in ("write", "remove") and e.get("path") == ours:
+            return True
+    return False
+
+
+def _restart_moonraker(mr, out, allowed):
+    """Moonraker reads its config only when it starts: restart it (its own
+    API) when it is idle, so the update manager entry is there now."""
+    what = "it loads freethebeam/moonraker.conf (the update manager entry)"
+    if not allowed:
+        out("restart Moonraker (or reboot): %s" % (what,))
+        return
+    idle = mr.idle()
+    if idle is None:
+        out("Moonraker doesn't answer at %s: restart it yourself: %s"
+            % (mr.url, what))
+        return
+    if not idle:
+        out("printing: restart Moonraker after the print: %s" % (what,))
+        return
+    try:
+        mr.restart_server()
+    except moonraker.MoonrakerError as e:
+        out("Moonraker: %s: restart it yourself: %s" % (e, what))
+        return
+    out("restarting Moonraker (its config changed: the update manager"
+        " entry) ...")
+    if not mr.wait_up():
+        out("Moonraker doesn't answer after its restart: see moonraker.log")
+
+
 def _restart(env, mr, tools, out, setup_check):
     """Restart Klipper if Moonraker says it is idle; with setup_check show
     LIDAR_STATUS and LIDAR_SETUP_CHECK. False when Klipper didn't come
@@ -312,11 +353,17 @@ def cmd_install(o, inp, out, tools):
     a = new["answers"]
     out("")
     if o.dry_run:
-        out("dry run: nothing was changed. Then it would%s%s." % (
+        go = a.get("restart") and not o.no_restart
+        out("dry run: nothing was changed. Then it would%s%s%s." % (
+            " restart Moonraker if it is idle," if go and
+            moonraker_changed(env, plan.record) else "",
             " add the webcam %s," % (targets.WEBCAM,) if a.get("webcam")
-            else "", " restart Klipper if it is idle" if a.get("restart")
-            and not o.no_restart else " leave Klipper running"))
+            else "", " restart Klipper if it is idle" if go
+            else " leave Klipper running"))
     else:
+        if moonraker_changed(env, plan.record):
+            _restart_moonraker(mr, out, a.get("restart")
+                               and not o.no_restart)
         _webcam(env, a, new, mr, out)
         if a.get("restart") and not o.no_restart:
             try:
@@ -384,6 +431,8 @@ def cmd_uninstall(o, inp, out, tools):
         except moonraker.MoonrakerError as e:
             out("webcam %s: %s (remove it in Fluidd/Mainsail)" % (cam, e))
     restart = ((state or {}).get("answers") or {}).get("restart", True)
+    if moonraker_changed(env, record):
+        _restart_moonraker(mr, out, restart and not o.no_restart)
     if restart and not o.no_restart:
         if not _restart(env, mr, tools, out, setup_check=False):
             return 2

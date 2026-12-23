@@ -137,6 +137,34 @@ class Moonraker:
             time.sleep(interval)
         return self.wait_ready(max(0, end - time.monotonic()), interval)
 
+    # how long a restarted Moonraker may take to go away (a restart too
+    # quick to be seen costs this long)
+    RESTART_DOWN = 5.0
+
+    def restart_server(self):
+        """Moonraker restarts itself (POST /server/restart): it reads its
+        config, freethebeam/moonraker.conf too, only when it starts."""
+        self._call("/server/restart", {})
+
+    def wait_up(self, timeout=30, interval=0.5) -> bool:
+        """After restart_server(): first up to RESTART_DOWN s for the old
+        Moonraker to go away, then until the new one answers and is
+        connected to Klippy (its state no longer "disconnected")."""
+        end = time.monotonic() + timeout
+        gone_by = min(end, time.monotonic() + self.RESTART_DOWN)
+        while time.monotonic() < gone_by:
+            if self.status() is None:
+                break
+            time.sleep(interval)
+        while True:
+            status = self.status()
+            if status is not None and \
+                    status["klippy_state"] != "disconnected":
+                return True
+            if time.monotonic() >= end:
+                return False
+            time.sleep(interval)
+
     def add_webcam(self, name, url):
         """url is both the stream and the snapshot. An entry of the same
         name is updated."""

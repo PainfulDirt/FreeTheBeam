@@ -392,11 +392,13 @@ def user_cfg():
 
 
 def moonraker_conf(env, a, repo):
-    # (klipper-<instance> with --instance)
-    svc = env.klipper_unit or "klipper"
+    # Moonraker takes only klipper (it maps that to its own instance's
+    # unit, klipper-<n> too), moonraker and the entry's own name here: on a
+    # host freethebeam.service (sh install.sh writes it) restarts the
+    # driver and the helper after an update
+    svc = "klipper"
     if env.target == "host":
-        svc += " lidar-direct" + (" lidar-helper" if a["helper"] ==
-                                  "same_host" else "")
+        svc += " freethebeam"
     return "\n".join([
         HEAD.replace(
             "put your own changes in user.cfg (a later\n# [lidar] there"

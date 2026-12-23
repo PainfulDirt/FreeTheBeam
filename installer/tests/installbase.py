@@ -96,6 +96,9 @@ class Handler(BaseHTTPRequestHandler):
                 s.store.append({"message": line, "time": s.clock,
                                 "type": "response"})
             return self.reply({"result": "ok"})
+        if self.path == "/server/restart":
+            s.server_restarts += 1
+            return self.reply({"result": "ok"})
         if self.path == "/server/webcams/item":
             s.cams[body["name"]] = body
             return self.reply({"result": {"webcam": body}})
@@ -130,6 +133,7 @@ class FakeMoonraker:
         self.clock = 1000.0
         self.restart_log = None      # (path, the line of a restart)
         self.restarts = 0
+        self.server_restarts = 0     # POST /server/restart (Moonraker itself)
         self.lock = threading.Lock()
 
     def klippy_state(self):
@@ -193,6 +197,10 @@ class Base(unittest.TestCase):
         self.fail_tool("systemctl-is-enabled")
         self.mr = FakeMoonraker()
         self.addCleanup(self.mr.close)
+        # the fake never goes away when it restarts itself: don't wait for it
+        old = moonraker.Moonraker.RESTART_DOWN
+        moonraker.Moonraker.RESTART_DOWN = 0.0
+        self.addCleanup(setattr, moonraker.Moonraker, "RESTART_DOWN", old)
         self.mr.restart_log = (self.log(), "/etc/init.d/S55klipper_service"
                                " restart" if self.KIND == "k1"
                                else "systemctl restart klipper")

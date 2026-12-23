@@ -228,9 +228,13 @@ Outside that folder:
 | an include line | `moonraker.conf` |
 | a webcam entry | Moonraker's database |
 | K1: init script | `/etc/init.d/S57freethebeam` |
-| host: services | `lidar-direct`, `lidar-helper` (systemd) |
+| host: services | `lidar-direct`, `lidar-helper` (systemd), and `freethebeam`: a one-shot that restarts them, run by Moonraker's update manager after an update |
 | host: udev rule, for your module's serial only | `/etc/udev/rules.d/60-creality-lidar.rules` |
 | host: the service names | `printer_data/moonraker.asvc`, so Moonraker may restart them |
+
+Moonraker reads its config only when it starts, so when its include or
+`freethebeam/moonraker.conf` changed the installer restarts Moonraker too
+(only when the printer is idle, like Klipper).
 
 To change a setting, put it in `user.cfg`. It is read last, so a `[lidar]`
 section there overrides single options:

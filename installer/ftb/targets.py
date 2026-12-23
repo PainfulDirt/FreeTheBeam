@@ -30,6 +30,10 @@ INIT = "/etc/init.d/S57freethebeam"
 K1_KLIPPER = "/etc/init.d/S55klipper_service"
 RULE = "/etc/udev/rules.d/60-creality-lidar.rules"
 UNIT_DIR = "/etc/systemd/system"
+# Moonraker's update manager restarts this one after an update of the
+# checkout (its managed_services takes only the entry's own name besides
+# klipper / moonraker): it restarts the driver and the helper
+UPDATE_UNIT = "freethebeam"
 HELPER_DATA = "/var/lib/lidar-helper"
 SOCKET = "/tmp/ai_server_uds"
 CAMERA_PORT = 8081
@@ -379,6 +383,21 @@ def units(env, a, repo):
     return out
 
 
+def update_unit(names):
+    """freethebeam.service: a oneshot that restarts the units named (only
+    ours: try-restart of a unit that isn't there fails)."""
+    return ("[Unit]\n"
+            "Description=FreeTheBeam: restarts the LiDAR driver (and helper)"
+            " after an update\n"
+            "# Moonraker's update manager runs it (managed_services:"
+            " freethebeam); sh install.sh\n"
+            "# writes it, sh install.sh uninstall removes it\n\n"
+            "[Service]\n"
+            "Type=oneshot\n"
+            "ExecStart=/bin/systemctl try-restart %s\n"
+            % (" ".join(n + ".service" for n in names),))
+
+
 def _unit_path(unit):
     return "%s/%s.service" % (UNIT_DIR, unit)
 
@@ -525,6 +544,9 @@ def install(env, a, plan, repo, replace=False, state=None, printing=False):
             plan.run(["chown", "-R", env.user, HELPER_DATA])
         for unit in unit_texts:
             plan.add_line(env.asvc, unit)
+        plan.write(_unit_path(UPDATE_UNIT), update_unit(list(unit_texts)),
+                   managed=False)
+        plan.add_line(env.asvc, UPDATE_UNIT)
         if "lidar-helper" not in unit_texts and \
                 _ours(before, "write", _unit_path("lidar-helper")) and \
                 env.exists(_unit_path("lidar-helper")):
