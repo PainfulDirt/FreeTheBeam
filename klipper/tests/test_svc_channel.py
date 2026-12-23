@@ -116,7 +116,7 @@ class ServiceFrameErrors(unittest.TestCase):
     def test_frame_error_does_not_desync_service(self):
         srv = lidar_service.Server(("127.0.0.1", 0), lidar_service.Handler)
         srv.svc = lidar_service.Service(None, tempfile.mkdtemp())
-        srv.allow = set()
+        srv.allow = None      # --allow-any (an empty set allows nobody)
         threading.Thread(target=srv.serve_forever, daemon=True).start()
         try:
             L = F.make_lidar(service="127.0.0.1:%d" % (srv.server_address[1],))

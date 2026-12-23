@@ -81,6 +81,15 @@ helper service, bridge, camera) and new checks around the print.
 - Helper: the `SKEW_SCAN` strips it keeps until `SKEW_CALIBRATE` are
   bounded (at most 2000 rows in a set and 4 sets, rows as float32: ~2.3 kB
   instead of ~18 kB a row).
+- Helper: the service refuses to start without `--allow ADDR` or
+  `--allow-any` (it accepted any client when no `--allow` was given), and
+  `--listen` defaults to `127.0.0.1:7131`. A request line over 4 MB is
+  answered with an error and the connection closed (it was read whole into
+  memory).
+- Helper: `k1-lidar.service` runs as the unprivileged user `k1lidar`
+  (it ran as root), may write only `/var/lib/k1-lidar` (0750, group
+  `k1lidar`) and is hardened (`NoNewPrivileges`, `ProtectSystem=strict`,
+  `ProtectHome`, `PrivateTmp`).
 - Helper: the LiDAR flow-band check reads only band files written for its
   own calibration job (`job` in the raw file's header); after a helper
   restart it could analyse another job's files.
@@ -98,8 +107,10 @@ helper service, bridge, camera) and new checks around the print.
   only; with another nozzle they are measured or learned again.
 - New module `klipper/lidar_checks.py`, imported by `lidar.py`: link it
   next to `lidar.py` (install-k1max.md, install-other-printer.md). Run
-  `helper/install.sh` or `host/install.sh --helper` again: the helper needs
-  it too.
+  `helper/install.sh PRINTER_IP` or `host/install.sh --helper` again: the
+  helper needs it too. helper/install.sh also makes the `k1lidar` user and
+  hands `/var/lib/k1-lidar` to it. If you start `lidar_service.py` yourself,
+  add `--allow <printer address>`.
 
 ## [0.6.0] - 2026-12-16
 

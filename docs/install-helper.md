@@ -43,6 +43,13 @@ need numpy and PIL on the helper: `apt install python3-numpy python3-pil`
    starts it. Run it again after every update: the helper and the printer
    must run the same `lidar.py`.
 
+   The service runs as the system user `k1lidar` (made by install.sh), may
+   write only `/var/lib/k1-lidar` (mode 0750, group `k1lidar`: add your own
+   user to that group to read the reports) and refuses connections from
+   any other address than `PRINTER_IP`. A request line over 4 MB is
+   answered with an error and the connection closed. Started by hand,
+   `lidar_service.py` needs `--allow ADDR` (repeatable) or `--allow-any`.
+
 3. **In the printer config**, set `service: HELPER_IP:7131` in `[lidar]` and
    restart Klipper. `LIDAR_STATUS` then says "work done by the service".
 

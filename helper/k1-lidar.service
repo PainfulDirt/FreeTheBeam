@@ -4,10 +4,26 @@ After=network-online.target
 Wants=network-online.target
 
 [Service]
+# PRINTER_IP: filled in by helper/install.sh. Only the printer may connect
+# (--allow); the service listens on every interface of this computer.
 ExecStart=/usr/bin/python3 /opt/k1-lidar/lidar_service.py --printer PRINTER_IP:7130 --listen 0.0.0.0:7131 --allow PRINTER_IP --data /var/lib/k1-lidar
+Environment=PYTHONDONTWRITEBYTECODE=1
 Restart=always
 RestartSec=5
 Nice=5
+# kept alive before other services when memory runs out
+OOMScoreAdjust=-500
+# unprivileged: user k1lidar (group k1lidar, made by install.sh), writes only
+# its data folder; group k1lidar may enter it (e.g. to read the trend page)
+User=k1lidar
+Group=k1lidar
+StateDirectory=k1-lidar
+StateDirectoryMode=0750
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+ReadWritePaths=/var/lib/k1-lidar
 
 [Install]
 WantedBy=multi-user.target

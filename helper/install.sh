@@ -2,13 +2,25 @@
 # Install the k1-lidar service on a helper computer (Debian / DietPi /
 # Raspberry Pi OS). Run from a checkout of this repo, as root:
 #   sh helper/install.sh PRINTER_IP
+# The service runs as the unprivileged user k1lidar (group k1lidar) and
+# writes only /var/lib/k1-lidar (camera photos, scans, reports). Only
+# PRINTER_IP may connect to it.
 set -e
 if [ -z "$1" ]; then
     echo "usage: sh helper/install.sh PRINTER_IP" >&2
     exit 1
 fi
 R=$(cd "$(dirname "$0")/.." && pwd)
+# the service user and its group (add your own user to the group to read
+# the reports in /var/lib/k1-lidar)
+getent group k1lidar > /dev/null 2>&1 || groupadd --system k1lidar
+id k1lidar > /dev/null 2>&1 ||
+    useradd --system --gid k1lidar --home-dir /var/lib/k1-lidar \
+        --no-create-home --shell /usr/sbin/nologin k1lidar
 mkdir -p /opt/k1-lidar /var/lib/k1-lidar
+# (an older install ran the service as root: its files change owner)
+chown -R k1lidar:k1lidar /var/lib/k1-lidar
+chmod 0750 /var/lib/k1-lidar
 # the service, the camera/PA/flow modules it imports and the shared analysis
 # (lidar.py imports lidar_checks.py)
 cp "$R/klipper/lidar.py" "$R/klipper/lidar_checks.py" "$R"/helper/lidar_*.py \

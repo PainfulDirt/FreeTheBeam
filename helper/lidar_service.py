@@ -7,9 +7,12 @@
 # on disk and runs the analysis. The K1 then only forwards bytes.
 #
 #   lidar_service.py --printer PRINTER_IP:7130 | --socket /tmp/ai_server_uds
-#                    [--listen 0.0.0.0:7131]
-#                    [--data /var/lib/k1-lidar] [--allow PRINTER_IP]
-#                    [--profile helper|printer]
+#                    --allow PRINTER_IP | --allow-any
+#                    [--listen 127.0.0.1:7131]
+#                    [--data /var/lib/k1-lidar] [--profile helper|printer]
+#
+# Only --allow addresses (repeatable) may connect; --allow-any lets anyone
+# (tests only). One of them is required.
 #
 # On the printer itself (local mode: no helper computer; Python 3.8, no
 # numpy: the camera and flow-band calibrations are refused):
@@ -1283,25 +1286,59 @@ def fill_rows(frames, y0, y1, step):
     return ys, rows
 
 
+# a request line longer than this (no newline yet) is refused (L5)
+LINE_LIMIT = 4 * 1024 * 1024
+
+
+class LineTooLong(ValueError):
+    pass
+
+
+def iter_lines(rfile, limit=None):
+    """The lines of rfile (bytes, newline kept; the last one may have
+    none); LineTooLong after more than limit (LINE_LIMIT) bytes without a
+    newline, so one request can't take the helper's memory."""
+    if limit is None:
+        limit = LINE_LIMIT
+    while True:
+        line = rfile.readline(limit + 1)
+        if not line:
+            return
+        if len(line) > limit and not line.endswith(b"\n"):
+            raise LineTooLong("request line over %d bytes" % (limit,))
+        yield line
+
+
 FRAME_LINE = re.compile(rb'\s*\{\s*"cmd"\s*:\s*"frame"')
 FRAME_NAME = re.compile(rb'"name"\s*:\s*"([^"\\]{0,128})"')
 
 
 class Handler(socketserver.StreamRequestHandler):
     def handle(self):
-        if self.server.allow and self.client_address[0] not in \
-                self.server.allow:
+        # deny by default: only --allow addresses (None = --allow-any)
+        allow = self.server.allow
+        if allow is not None and self.client_address[0] not in allow:
             return
         self.connection.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
         svc = self.server.svc
         try:
-            for line in self.rfile:
-                if not line.strip():
-                    continue
-                rep = self.one(svc, line)
-                if rep is None:      # frames get no reply
-                    continue
-                self.wfile.write((json.dumps(rep) + "\n").encode())
+            try:
+                for line in iter_lines(self.rfile):
+                    if not line.strip():
+                        continue
+                    rep = self.one(svc, line)
+                    if rep is None:      # frames get no reply
+                        continue
+                    self.wfile.write((json.dumps(rep) + "\n").encode())
+                    self.wfile.flush()
+            except LineTooLong:
+                # the rest of the line can't be told from the next request:
+                # answer once and drop the connection
+                print("connection from %s: request line over %d bytes"
+                      % (self.client_address[0], LINE_LIMIT), flush=True)
+                self.wfile.write((json.dumps(
+                    {"ok": False, "error": "request line over 4 MB"})
+                    + "\n").encode())
                 self.wfile.flush()
         except OSError as e:         # the K1 went away mid-reply
             print("connection from %s: %s" % (self.client_address[0], e),
@@ -1353,9 +1390,12 @@ def build_parser():
     drv.add_argument("--socket",
                      help="the driver's unix socket, when it runs on this"
                           " host (e.g. /tmp/ai_server_uds)")
-    ap.add_argument("--listen", default="0.0.0.0:7131")
+    ap.add_argument("--listen", default="127.0.0.1:7131")
     ap.add_argument("--data", default="/var/lib/k1-lidar")
-    ap.add_argument("--allow", action="append", default=[])
+    ap.add_argument("--allow", action="append", default=[],
+                    help="a client address that may connect (repeatable)")
+    ap.add_argument("--allow-any", action="store_true",
+                    help="any client may connect")
     ap.add_argument("--profile", choices=("helper", "printer"),
                     default="helper",
                     help="printer: running on the printer itself (6 scans,"
@@ -1363,8 +1403,18 @@ def build_parser():
     return ap
 
 
-def main():
-    a = build_parser().parse_args()
+def parse_args(argv=None):
+    """The command line; --printer or --socket is required, and --allow
+    (repeatable) unless --allow-any is given (deny by default, L5)."""
+    ap = build_parser()
+    a = ap.parse_args(argv)
+    if not a.allow and not a.allow_any:
+        ap.error("--allow ADDR (repeatable) or --allow-any is required")
+    return a
+
+
+def main(argv=None):
+    a = parse_args(argv)
     if a.socket:
         addr = a.socket
     else:
@@ -1373,7 +1423,7 @@ def main():
     lhost, lport = a.listen.rsplit(":", 1)
     srv = Server((lhost, int(lport)), Handler)
     srv.svc = Service(Middleware(addr), a.data, a.profile)
-    srv.allow = set(a.allow)
+    srv.allow = None if a.allow_any else set(a.allow)
     print("k1-lidar service on %s, LiDAR via %s, data in %s, profile %s"
           % (a.listen, a.socket or a.printer, a.data, a.profile), flush=True)
     srv.serve_forever()
