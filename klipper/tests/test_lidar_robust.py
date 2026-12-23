@@ -3,6 +3,7 @@ after a failed scan end (L2). Run from the repo root:
 
     python3 -m unittest discover -s klipper/tests -p 'test_lidar_robust.py'
 """
+import json
 import logging
 import unittest
 
@@ -292,6 +293,112 @@ class TestLaserOffAfterFailedEnd(unittest.TestCase):
         with self.assertRaises(command_error) as cm:
             self.lidar._scan_dwell("s", 100.0, 50.0, 60.0, 1.0, 3.0)
         self.assertIn("begin failed", str(cm.exception))
+
+
+class TestMeshRestore(unittest.TestCase):
+    """A failed LiDAR mesh leaves the old mesh active (L10)."""
+
+    def setUp(self):
+        self.lidar, self.printer = make_lidar()
+        self.bm = self.printer.lookup_object("bed_mesh")
+        self.M = object()
+        self.bm.mesh = self.M
+        self.lidar._scan_moving = Recorder(result=(100, 0))
+        self.lidar._load_mesh = Recorder(
+            fn=lambda g, bm, profile, xs, ys, m: bm.set_mesh(("new", profile)))
+
+    def test_failed_mesh_restores_old_mesh(self):
+        self.lidar._svc = Recorder(raises=command_error("service down"))
+        with self.assertRaises(command_error):
+            run_command(self.printer, "LIDAR_BED_MESH")
+        # the scan ran without a mesh, then the old one came back
+        self.assertIn(None, self.bm.set_calls)
+        self.assertIs(self.bm.set_calls[-1], self.M)
+        self.assertIs(self.bm.get_mesh(), self.M)
+
+    def test_failed_scan_restores_old_mesh(self):
+        self.lidar._scan_moving = Recorder(raises=command_error("no driver"))
+        with self.assertRaises(command_error):
+            run_command(self.printer, "LIDAR_BED_MESH")
+        self.assertIs(self.bm.get_mesh(), self.M)
+
+    def test_bad_reply_restores_old_mesh(self):
+        rep = _mesh_reply()
+        rep["result"]["matrix"] = None
+        self.lidar._svc = Recorder(result=rep)
+        with self.assertRaises(command_error):
+            run_command(self.printer, "LIDAR_BED_MESH")
+        self.assertIs(self.bm.get_mesh(), self.M)
+
+    def test_successful_mesh_not_restored(self):
+        self.lidar._svc = Recorder(result=_mesh_reply())
+        run_command(self.printer, "LIDAR_BED_MESH")
+        self.assertIsNot(self.bm.set_calls[-1], self.M)
+        self.assertEqual(self.bm.get_mesh(), ("new", "lidar"))
+
+
+class _Mcu:
+    def estimated_print_time(self, t):
+        return t
+
+
+class _Trapq:
+    """Z rises 0.1 mm/s from Z3 at print time 0."""
+
+    def get_trapq_position(self, t):
+        return [0.0, 0.0, 3.0 + 0.1 * t, 0.0], 0.0
+
+
+def _frame(dist_um, n=5):
+    return json.dumps({"result": {"point_cloud": [
+        [i * 100, 0, dist_um] for i in range(n)]}}).encode()
+
+
+class TestTiming(unittest.TestCase):
+    """LIDAR_TIMING keeps each frame's median distance only (L9)."""
+
+    def setUp(self):
+        self.lidar, self.printer = make_lidar()
+
+    def test_timing_run_keeps_medians_only(self):
+        replies = iter([(_frame(4000), 1.0), (_frame(4010), 2.0),
+                        (_frame(4020), 3.0)])
+        self.lidar._send = Recorder()
+        self.lidar._recv = lambda timeout=10.0: next(replies)
+        end = []
+
+        def feed():
+            if not end:
+                end.append(2.5)    # the last move is queued, ends at 2.5
+        frames = self.lidar._timing_frames(_Mcu(), feed, end)
+        self.assertEqual(frames, [(1.0, 4000), (2.0, 4010), (3.0, 4020)])
+        for f in frames:
+            self.assertIsInstance(f, tuple)
+            self.assertFalse(any(isinstance(v, bytes) for v in f))
+        # the request for the next frame went out after each but the last
+        self.assertEqual(len(self.lidar._send.calls), 3)
+
+    def test_timing_frames_empty_frame_is_none(self):
+        replies = iter([(b'{"result": {"point_cloud": []}}', 1.0),
+                        (_frame(4000), 2.0)])
+        self.lidar._send = Recorder()
+        self.lidar._recv = lambda timeout=10.0: next(replies)
+        frames = self.lidar._timing_frames(_Mcu(), lambda: None, [0.5])
+        self.assertEqual(frames, [(1.0, None)])
+
+    def test_timing_run_latency_from_medians(self):
+        # frames 0.2 s after the toolhead was at the height they read
+        self.lidar._call_raw = Recorder(result=(_frame(4000), 0.0))
+        pts = [3.0, 4.0, 5.0, 6.0, 7.0, 8.0]
+        self.lidar._timing_frames = Recorder(result=[
+            (pt, 4000 + 100.0 * (pt - 0.2)) for pt in pts])
+        toolhead = self.printer.lookup_object("toolhead")
+        period, lats = self.lidar._timing_run(toolhead, _Mcu(), _Trapq(),
+                                              3.0, 1.5, 5.0, 1)
+        self.assertAlmostEqual(period, 1.0)
+        self.assertEqual(len(lats), len(pts))
+        for lat in lats:
+            self.assertAlmostEqual(lat, 0.2, places=3)
 
 
 if __name__ == "__main__":

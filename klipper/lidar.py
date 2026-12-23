@@ -3378,6 +3378,45 @@ class Lidar:
             t -= dt
         return None
 
+    def _timing_frames(self, mcu, feed, end):
+        """Stream frames while feed() queues the moves, until one
+        arrives 0.3s after end[0] (the last move's end, once queued).
+        Returns [(print time, median distance um or None)]."""
+        frames = []
+        frame_msg = self._frame_msg()
+        in_flight = False
+        try:
+            self._send(frame_msg)
+            in_flight = True
+            while True:
+                raw, t = self._recv(5.0)
+                in_flight = False
+                pt = mcu.estimated_print_time(self._frame_time(raw, t))
+                # (not get_last_move_time() here: on an idle toolhead it
+                # keeps moving ahead, and this would never end)
+                last = bool(end) and pt > end[0] + 0.3
+                if not last:
+                    self._send(frame_msg)
+                    in_flight = True
+                # keep only the median: the raw frames of a long run
+                # would pile up megabytes (L9)
+                frames.append((pt, self._median_dist(raw)))
+                if last:
+                    break
+                feed()
+        except OSError as e:
+            in_flight = False
+            raise self._driver_error(e)
+        finally:
+            if in_flight:
+                # (a move error in feed()) don't leave a reply in the
+                # socket for the next request
+                try:
+                    self._recv(5.0)
+                except OSError:
+                    self._close()
+        return frames
+
     def _timing_run(self, toolhead, mcu, trapq, z0, dz, speed, cycles,
                     debug=None):
         rest = [self._median_dist(
@@ -3412,42 +3451,11 @@ class Lidar:
                 if not todo:
                     end.append(toolhead.get_last_move_time())
 
-        frames = []
-        frame_msg = self._frame_msg()
-        in_flight = False
-        try:
-            self._send(frame_msg)
-            in_flight = True
-            while True:
-                raw, t = self._recv(5.0)
-                in_flight = False
-                pt = mcu.estimated_print_time(self._frame_time(raw, t))
-                # (not get_last_move_time() here: on an idle toolhead it
-                # keeps moving ahead, and this would never end)
-                last = bool(end) and pt > end[0] + 0.3
-                if not last:
-                    self._send(frame_msg)
-                    in_flight = True
-                frames.append((pt, raw))
-                if last:
-                    break
-                feed()
-        except OSError as e:
-            in_flight = False
-            raise self._driver_error(e)
-        finally:
-            if in_flight:
-                # (a move error in feed()) don't leave a reply in the
-                # socket for the next request
-                try:
-                    self._recv(5.0)
-                except OSError:
-                    self._close()
+        frames = self._timing_frames(mcu, feed, end)
         toolhead.wait_moves()
         periods = [b[0] - a[0] for a, b in zip(frames, frames[1:])]
         lats = []
-        for pt, raw in frames:
-            dist = self._median_dist(raw)
+        for pt, dist in frames:
             self._yield()
             c = z = None
             if dist is not None:
@@ -4266,65 +4274,73 @@ class Lidar:
                 + ("; the touches correct it" if level == 5 else ""))
         bm = self.printer.lookup_object("bed_mesh")
         start = self.reactor.monotonic()
-        # the scan moves must not follow the old mesh
+        # the scan moves must not follow the old mesh; a mesh that fails
+        # leaves the old one active (L10), as before the command
+        old_mesh = bm.get_mesh()
         bm.set_mesh(None)
-        how = name
-        if fine:
-            res = self._mesh_fine(gcmd, o, xs, ys, z, twist, level == 5)
-            how += " (strips, STEP %.1f)" % (o.get("step", 2.0),)
-        elif dwell:
-            # one scan along a path through the grid points (serpentine
-            # by columns), FRAMES frames 1mm apart in Y standing at each
-            frames = o.get("frames", dframes)
-            speed = o.get("speed", dspeed)
-            self._check_reach(gcmd, [(x, y0, x, y1) for x in xs] + [
-                (a, y, b, y) for a, b in zip(xs, xs[1:]) for y in (y0, y1)],
-                z)
-            path = []
-            for i, x in enumerate(xs):
-                for y in (ys if i % 2 == 0 else ys[::-1]):
-                    path += [(x, y + k - (frames - 1) / 2.0)
-                             for k in range(frames)]
-            rows, secs, missed = self._scan_dwell(
-                "mesh_fast", xs[0], y0, y1, 1.0, z, path=path, speed=speed)
-            res = self._svc_checked(
-                {"cmd": "mesh_fast", "scan": "mesh_fast", "xs": xs,
-                 "ys": ys, "half_x": o["half_x"],
-                 "half_y": o.get("half_y", 1.5), "twist": twist},
-                self.SVC_RESULT, timeout=60.0)["result"]
-            res["missed"] = missed
-            how += " (dwell, %d frame%s at %.0fmm/s)" % (
-                frames, "s" if frames > 1 else "", speed)
-        else:
-            speed = o.get("speed", cspeed)
-            self._check_reach(gcmd, [(x, y0, x, y1) for x in xs] + [
-                (a, y, b, y) for a, b in zip(xs, xs[1:]) for y in (y0, y1)],
-                z)
-            kept, dropped = self._scan_moving(
-                "mesh_fast", xs, y0, y1, z, speed, o.get("both_ways", 0),
-                gcmd)
-            res = self._svc_checked(
-                {"cmd": "mesh_fast", "scan": "mesh_fast", "xs": xs,
-                 "ys": ys, "half_x": o["half_x"],
-                 "half_y": o.get("half_y", 1.5), "twist": twist},
-                self.SVC_RESULT, timeout=60.0)["result"]
-            res.update({"kept": kept, "dropped": dropped})
-            how += " (continuous at %.0fmm/s, %d frames, %d dropped)" % (
-                speed, kept, dropped)
-            lag = res.get("lag")
-            if lag:
-                self._reply_checked("mesh_fast", res, self.MESH_LAG_SPEC)
-                gcmd.respond_info(
-                    "LiDAR mesh: the two directions agree best shifted by"
-                    " %+.2fmm (%.4fs at %.0fmm/s; rms %.0f -> %.0f um):"
-                    " moving_lag %+.4f" % (
-                        lag["shift"], lag["shift"] / speed, speed,
-                        (lag["rms0"] or 0) * 1000, lag["rms"] * 1000,
-                        self.moving_lag + lag["shift"] / speed))
-        if not res.get("ok"):
-            raise gcmd.error("LiDAR mesh: %s" % (res.get("reason"),))
-        self._mesh_result_checked(res, fine)
-        self._load_mesh(gcmd, bm, o["profile"], xs, ys, res["matrix"])
+        loaded = False
+        try:
+            how = name
+            if fine:
+                res = self._mesh_fine(gcmd, o, xs, ys, z, twist, level == 5)
+                how += " (strips, STEP %.1f)" % (o.get("step", 2.0),)
+            elif dwell:
+                # one scan along a path through the grid points (serpentine
+                # by columns), FRAMES frames 1mm apart in Y standing at each
+                frames = o.get("frames", dframes)
+                speed = o.get("speed", dspeed)
+                self._check_reach(gcmd, [(x, y0, x, y1) for x in xs] + [
+                    (a, y, b, y) for a, b in zip(xs, xs[1:])
+                    for y in (y0, y1)], z)
+                path = []
+                for i, x in enumerate(xs):
+                    for y in (ys if i % 2 == 0 else ys[::-1]):
+                        path += [(x, y + k - (frames - 1) / 2.0)
+                                 for k in range(frames)]
+                rows, secs, missed = self._scan_dwell(
+                    "mesh_fast", xs[0], y0, y1, 1.0, z, path=path, speed=speed)
+                res = self._svc_checked(
+                    {"cmd": "mesh_fast", "scan": "mesh_fast", "xs": xs,
+                     "ys": ys, "half_x": o["half_x"],
+                     "half_y": o.get("half_y", 1.5), "twist": twist},
+                    self.SVC_RESULT, timeout=60.0)["result"]
+                res["missed"] = missed
+                how += " (dwell, %d frame%s at %.0fmm/s)" % (
+                    frames, "s" if frames > 1 else "", speed)
+            else:
+                speed = o.get("speed", cspeed)
+                self._check_reach(gcmd, [(x, y0, x, y1) for x in xs] + [
+                    (a, y, b, y) for a, b in zip(xs, xs[1:])
+                    for y in (y0, y1)], z)
+                kept, dropped = self._scan_moving(
+                    "mesh_fast", xs, y0, y1, z, speed, o.get("both_ways", 0),
+                    gcmd)
+                res = self._svc_checked(
+                    {"cmd": "mesh_fast", "scan": "mesh_fast", "xs": xs,
+                     "ys": ys, "half_x": o["half_x"],
+                     "half_y": o.get("half_y", 1.5), "twist": twist},
+                    self.SVC_RESULT, timeout=60.0)["result"]
+                res.update({"kept": kept, "dropped": dropped})
+                how += " (continuous at %.0fmm/s, %d frames, %d dropped)" % (
+                    speed, kept, dropped)
+                lag = res.get("lag")
+                if lag:
+                    self._reply_checked("mesh_fast", res, self.MESH_LAG_SPEC)
+                    gcmd.respond_info(
+                        "LiDAR mesh: the two directions agree best shifted by"
+                        " %+.2fmm (%.4fs at %.0fmm/s; rms %.0f -> %.0f um):"
+                        " moving_lag %+.4f" % (
+                            lag["shift"], lag["shift"] / speed, speed,
+                            (lag["rms0"] or 0) * 1000, lag["rms"] * 1000,
+                            self.moving_lag + lag["shift"] / speed))
+            if not res.get("ok"):
+                raise gcmd.error("LiDAR mesh: %s" % (res.get("reason"),))
+            self._mesh_result_checked(res, fine)
+            self._load_mesh(gcmd, bm, o["profile"], xs, ys, res["matrix"])
+            loaded = True
+        finally:
+            if not loaded:
+                bm.set_mesh(old_mesh)
         secs = self.reactor.monotonic() - start
         res["seconds"] = round(secs, 1)
         self.last_result = res

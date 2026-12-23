@@ -20,6 +20,10 @@ helper service, bridge, camera) and new checks around the print.
   (any error) is skipped with one console line; the print goes on.
 - When ending a scan fails (helper gone, timeout), the plugin switches the
   laser off at the driver itself.
+- A LiDAR mesh that fails leaves the mesh that was active before the
+  command active (it was left with none).
+- `LIDAR_TIMING` keeps only each frame's median distance, not the raw
+  frames (a long run held megabytes in the Klipper process).
 
 ### Upgrading
 - New module `klipper/lidar_checks.py`, imported by `lidar.py`: link it
