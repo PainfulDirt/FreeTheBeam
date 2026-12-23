@@ -467,8 +467,10 @@ def install(env, a, plan, repo, replace=False, state=None, printing=False):
         for f in PLUGINS:
             plan.add_line(env.klipper_dir + "/.git/info/exclude",
                           rel + "/" + f)
+    wrote = {}
     for name, text in texts.items():
-        plan.write(ftb + "/" + name, text, managed=name in MANAGED)
+        wrote[name] = plan.write(ftb + "/" + name, text,
+                                 managed=name in MANAGED)
     if not env.exists(ftb + "/user.cfg"):
         plan.write(ftb + "/user.cfg", generate.user_cfg())
     for name in OPTIONAL:
@@ -508,7 +510,14 @@ def install(env, a, plan, repo, replace=False, state=None, printing=False):
     if host:
         plan.write(RULE, rule, managed=False)
         plan.run(["udevadm", "control", "--reload"])
-        plan.run(["udevadm", "trigger", "--subsystem-match=tty"])
+        if printing:
+            # the trigger runs the rules of every tty again, the printer's
+            # MCU too: not under a print
+            plan.out("printing: replug the LiDAR's USB cable or run `sudo"
+                     " udevadm trigger --subsystem-match=tty` after the"
+                     " print")
+        else:
+            plan.run(["udevadm", "trigger", "--subsystem-match=tty"])
         for unit, text in unit_texts.items():
             plan.write(_unit_path(unit), text, managed=False)
         if "lidar-helper" in unit_texts:
@@ -556,6 +565,12 @@ def install(env, a, plan, repo, replace=False, state=None, printing=False):
         "webcam": (state or {}).get("webcam"),
         "saf_mesh_sha": notes.get("saf_mesh_sha"),
     }
+    if wrote.get("hooks.cfg") == "kept":
+        # the user's hooks.cfg stays (the new copy is hooks.cfg.new): its
+        # copy of the mesh macro is the one its header names (a copy taken
+        # over from a .new names the new one), else the earlier run's
+        new["saf_mesh_sha"] = kept_mesh_sha(env, ftb + "/hooks.cfg") or \
+            (state or {}).get("saf_mesh_sha")
     if not plan.dry_run:
         save_state(env, new)
         try:
@@ -565,9 +580,20 @@ def install(env, a, plan, repo, replace=False, state=None, printing=False):
     return new, texts["next-steps.txt"]
 
 
-def upgrade(env, repo, plan, state=None, out=print, printing=False):
-    """install() again with install.json's answers, without questions.
-    Returns what install() returns."""
+def kept_mesh_sha(env, path):
+    """The Simple AF mesh macro version that the hooks.cfg at path copies
+    (generate.copied_mesh_sha), None without one."""
+    try:
+        with open(env.path(path), encoding="utf-8", errors="replace") as f:
+            return generate.copied_mesh_sha(f.read())
+    except OSError:
+        return None
+
+
+def upgrade(env, repo, plan, state=None, out=print, printing=False,
+            replace=False):
+    """install() again with install.json's answers, without questions
+    (replace: install()'s, --replace). Returns what install() returns."""
     state = load_state(env) if state is None else state
     if state is None:
         raise Refused("not installed by install.sh (no %s): run sh"
@@ -578,7 +604,8 @@ def upgrade(env, repo, plan, state=None, out=print, printing=False):
     given = dict((k, v) for k, v in saved.items() if k != "driver_serial")
     a = ask.collect(env, ask.Asker(given, interactive=False, out=out,
                                    defaults=saved))
-    return install(env, a, plan, repo, state=state, printing=printing)
+    return install(env, a, plan, repo, replace=replace, state=state,
+                   printing=printing)
 
 
 # ------------------------------------------------------------ uninstall
@@ -760,10 +787,18 @@ def check(env, mr, tools=None, repo=None, state=None):
     saved = (state or {}).get("saf_mesh_sha")
     if saved:
         now = generate.mesh_hook_sha(env)
-        out.append(("Simple AF hooks", now == saved, "hooks.cfg copies"
-                    " _START_PRINT_BED_MESH as it is" if now == saved else
-                    "Simple AF changed _START_PRINT_BED_MESH: sh install.sh"
-                    " upgrade"))
+        if now == saved:
+            text = "hooks.cfg copies _START_PRINT_BED_MESH as it is"
+        elif env.exists(env.ftb_dir + "/hooks.cfg.new"):
+            # upgrade keeps a hooks.cfg the user edited
+            text = ("Simple AF changed _START_PRINT_BED_MESH: your hooks.cfg"
+                    " (kept: you edited it) has the old copy; take the new"
+                    " one from freethebeam/hooks.cfg.new, then sh install.sh"
+                    " upgrade")
+        else:
+            text = ("Simple AF changed _START_PRINT_BED_MESH: sh install.sh"
+                    " upgrade")
+        out.append(("Simple AF hooks", now == saved, text))
     return out
 
 
@@ -772,9 +807,11 @@ def check(env, mr, tools=None, repo=None, state=None):
 def helper(env, printer_ip, plan, repo):
     """A helper computer for the K1 at printer_ip: helper/install.sh (the
     k1-lidar service). Returns the CompletedProcess."""
-    if not ask.IP.match(printer_ip or ""):
-        raise Refused("%r: give the printer's IP address or host name, e.g."
-                      " sh install.sh helper 192.168.1.20" % (printer_ip,))
+    if not ask.is_ip(printer_ip or ""):
+        raise Refused("%r: give the K1's IP address, e.g. sh install.sh"
+                      " helper 192.168.1.20 (a host name never connects:"
+                      " the helper service lets in only that address)"
+                      % (printer_ip,))
     if not plan.dry_run and not os.path.isdir(env.path(UNIT_DIR)):
         raise Refused("no systemd here (%s): the helper service needs it"
                       % (UNIT_DIR,))

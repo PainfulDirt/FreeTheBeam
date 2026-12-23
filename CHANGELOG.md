@@ -20,6 +20,22 @@ manual install guides stay for those who want to do it by hand.
   or a K1's helper computer from a few questions (plugin, driver, helper,
   `[lidar]`, macros, Moonraker), with `upgrade`, `uninstall`, `check` and
   `--dry-run`. [Details](docs/install.md).
+  It saves its answers in `freethebeam/install.json`, the preset's mount
+  (offsets, orientation, scan height, calibration lines) included, and
+  `upgrade` and a second `install` keep them: a later correction of a
+  preset reaches an install only through a fresh one (`sh install.sh
+  uninstall`, then `sh install.sh`) or an answers file, not through
+  `upgrade`.
+
+### Changed
+- `_LIDAR_START_PRINT_MESH` passes the caller's other parameters on to the
+  probe mesh when the LiDAR doesn't mesh (`BED_MESH_CALIBRATE ADAPTIVE=...`
+  and the rest, e.g. Simple AF's `START_PRINT=1`); before, only `ADAPTIVE`
+  went on.
+- `k1max/lidar-start.sh` also reads the config folder's `freethebeam/*.cfg`
+  (where the installer writes `lidar.cfg`) for `service_local: True`, and
+  takes the helper computer's address from `freethebeam/helper-ip` when
+  there is no `$LIDAR_HELPER` and no `k1max/helper-ip`.
 
 ### Fixed
 - Pre-flight, soak and purge check with a skew correction: a move from

@@ -26,6 +26,9 @@ FILAMENT_APPLY = ('FILAMENT_APPLY NAME="{params.FILAMENT_NAME|default(\'\')}"'
                   ' NOZZLE="{params.NOZZLE|default(\'\')}"')
 PURGE = ("_LIDAR_PURGE PRINT_MIN={params.PRINT_MIN|default('')}"
          " PRINT_MAX={params.PRINT_MAX|default('')}")
+# (with your purge as well, Purge_Check on purges twice)
+PURGE_HINT = ("in place of your purge (set _LIDAR_PURGE's variable_line_purge"
+              " to your purge macro)")
 
 # Simple AF's hook macros: (macro, lines, what it is for)
 SAF_HOOKS = [
@@ -64,8 +67,7 @@ HOST_HOOKS = [
      " offset"),
     ("START_PRINT", "_LIDAR_PRINT_SCAN {rawparams}",
      "right after FILAMENT_APPLY, before heating to print temperature"),
-    ("START_PRINT", PURGE, "in place of your purge (set _LIDAR_PURGE's"
-     " variable_line_purge to your purge macro)"),
+    ("START_PRINT", PURGE, PURGE_HINT),
     ("END_PRINT", "_LIDAR_PRINT_END", "first thing, before moving away"),
     ("CANCEL_PRINT", "_LIDAR_PRINT_CANCEL", "first thing"),
 ]
@@ -287,11 +289,38 @@ def _mesh_hook(env):
     lines[i] = re.sub(r"BED_MESH_CALIBRATE", "_LIDAR_START_PRINT_MESH",
                       lines[i], count=1)
     sha = _sha(chunk)
+    # (copied_mesh_sha() reads the sha back)
     head = ("# Simple AF's %s (%s, sha256 %s) with the LiDAR mesh in place\n"
             "# of the probe's: _LIDAR_START_PRINT_MESH meshes with the"
             " LiDAR while\n# LiDAR_Mesh is on, else runs the probe mesh"
             " with the same parameters.\n" % (MESH_MACRO, SAF_FILE, sha))
     return head + "".join(lines), None
+
+
+def copied_mesh_sha(text):
+    """The sha256 in the header of a hooks.cfg's copy of Simple AF's mesh
+    macro (text: the file), None without one: the version of the macro
+    the copy was taken from."""
+    m = re.search(r"^# Simple AF's %s \(%s, sha256 ([0-9a-f]{16})\)" % (
+        re.escape(MESH_MACRO), re.escape(SAF_FILE)), text or "", re.M)
+    return m.group(1) if m else None
+
+
+def _line_purge(env):
+    """hooks.cfg's _LIDAR_PURGE variable: the purge Simple AF would run
+    without our _SAF_LINE_PURGE (a user's LINE_PURGE, "the old way", else
+    its _LINE_PURGE). [] when the user has a _LIDAR_PURGE of their own:
+    their variable_line_purge stays."""
+    if user_files(env, "gcode_macro _LIDAR_PURGE"):
+        return []
+    if user_files(env, "gcode_macro LINE_PURGE"):
+        return ["# with Purge_Check off: your LINE_PURGE (Simple AF ran it in"
+                " place of", "# its _LINE_PURGE)",
+                "[gcode_macro _LIDAR_PURGE]",
+                'variable_line_purge: "LINE_PURGE"', ""]
+    return ["# with Purge_Check off: Simple AF's line purge",
+            "[gcode_macro _LIDAR_PURGE]",
+            'variable_line_purge: "_LINE_PURGE"', ""]
 
 
 def hooks_cfg(env):
@@ -313,9 +342,7 @@ def hooks_cfg(env):
         out += ["    " + line for line in lines]
         out.append("")
         if macro == "_SAF_LINE_PURGE":
-            out += ["# with Purge_Check off: Simple AF's line purge",
-                    "[gcode_macro _LIDAR_PURGE]",
-                    'variable_line_purge: "_LINE_PURGE"', ""]
+            out += _line_purge(env)
     chunk, why = _mesh_hook(env)
     if chunk is None:
         where = _files(env, user_files(env, "gcode_macro " + MESH_MACRO)) \
@@ -347,7 +374,8 @@ def user_cfg():
 
 
 def moonraker_conf(env, a, repo):
-    svc = "klipper"
+    # (klipper-<instance> with --instance)
+    svc = env.klipper_unit or "klipper"
     if env.target == "host":
         svc += " lidar-direct" + (" lidar-helper" if a["helper"] ==
                                   "same_host" else "")
@@ -434,8 +462,12 @@ def next_steps(env, a, manual, skipped):
                 else:
                     out.append("   [gcode_macro %s] (%s):" % (macro, where))
                 last = macro
-            out.append("       %s    # %s" % (line, where) if host
-                       else "       " + line)
+            if host:
+                out.append("       %s    # %s" % (line, where))
+            elif line == PURGE:
+                out.append("       %s    # %s" % (line, PURGE_HINT))
+            else:
+                out.append("       " + line)
         out.append("")
         n += 1
     out += [
@@ -454,11 +486,13 @@ def next_steps(env, a, manual, skipped):
         ""]
     n += 1
     out.append("%d. First calibrations (printer homed, plate clear):" % (n,))
-    steps = ["LIDAR_STATUS  (the driver answers)",
-             "G28, then LIDAR_TIMING  (the frame timing, saved)",
-             "LIDAR_OFFSET_CALIBRATION EXTRUDER_TEMP=<t> BED_TEMP=<t>  (where"
-             " the laser looks; again after any change of mount or plate)",
-             "LIDAR_SETUP_CHECK  (what is still missing)"]
+    steps = ["LIDAR_STATUS  (the driver answers)"]
+    if a["helper"] != "none":
+        # (it runs on the helper service)
+        steps.append("G28, then LIDAR_TIMING  (the frame timing, saved)")
+    steps += ["LIDAR_OFFSET_CALIBRATION EXTRUDER_TEMP=<t> BED_TEMP=<t>  (where"
+              " the laser looks; again after any change of mount or plate)",
+              "LIDAR_SETUP_CHECK  (what is still missing)"]
     if a["helper"] != "none":
         steps.append("LIDAR_PLATE NAME=<plate>, e.g. textured_pei")
         if a["touch"] != "none":

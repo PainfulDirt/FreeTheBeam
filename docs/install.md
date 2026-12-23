@@ -53,7 +53,8 @@ sudo sh install.sh helper K1_IP
 
 It installs the `k1-lidar` service and lets only `K1_IP` connect. It asks no
 questions. On the K1, run `install.sh` too, answer `remote` to "Where the
-analysis runs" and give the helper's IP.
+analysis runs" and give the helper's IP address. Both ends let in only the
+other's address, so give IP addresses (IPv4), not host names.
 
 ### Without cloning first
 
@@ -97,7 +98,7 @@ machines.
 | `mesh_max` | Mesh area to X,Y | as above (`k1max`: 270,265) | |
 | `zero_ref` | `[bed_mesh] zero_reference_position` | `[safe_z_home]`, else the middle of the bed | Only asked if `[bed_mesh]` exists and has none. Must be where Z is homed or touched. `none` leaves it out. |
 | `helper` | Where the analysis runs | K1: `local`. Host: `same_host` | K1: `local`, `remote`, `none`. Host: `same_host`, `none`. See below. |
-| `helper_ip` | Helper computer's IP | (none) | Only with `remote`. An IP or a host name. |
+| `helper_ip` | Helper computer's IP address | (none) | Only with `remote`. The IP address (IPv4, e.g. `192.168.1.40`): the K1 lets in only that address, so a host name would never connect. |
 | `driver_serial` | The module's USB serial | the one module found | Host only. The one module found wins over a saved serial (a swapped module). A serial given or saved that none of the modules plugged in has is asked for again, the modules found as the choices; with `--yes` and `upgrade` the installer refuses. |
 | `hooks` | Hook into Simple AF's print macros | yes | K1 only. Adds only hooks you haven't defined. |
 | `update_manager` | Add to Moonraker's update manager | yes if there is a `moonraker.conf` | |
@@ -242,7 +243,8 @@ mesh_max: 260, 260
 The installer never:
 
 - restarts Klipper, the driver or the helper while a print is running or
-  paused,
+  paused (nor, on a host, re-runs the udev rules of the serial devices:
+  `udevadm trigger`),
 - moves the printer,
 - sends anything to the LiDAR module itself (the check after install runs
   `LIDAR_STATUS` and `LIDAR_SETUP_CHECK` through Moonraker),
@@ -279,6 +281,11 @@ On Simple AF, `hooks.cfg` covers the hooks you hadn't defined. For the ones
 you had, `next-steps.txt` shows the line to add to your macro. On other
 printers, add the lines to your own print macros; the
 [hook table](install-k1max.md#4-config) says where each one goes.
+
+With `Purge_Check` off, the purge hook runs the purge Simple AF would run
+without it: your `LINE_PURGE` if you have one, else its `_LINE_PURGE`
+(`_LIDAR_PURGE`'s `variable_line_purge` in `hooks.cfg`). A `_LIDAR_PURGE`
+of your own keeps its own `variable_line_purge`.
 
 ### First calibrations
 
@@ -322,7 +329,11 @@ the printer must run the same version.
 
 To **change an answer**, run `sh install.sh` again. Your saved answers
 (from `install.json`) are then the defaults, so Enter keeps them, and so
-does `--yes`. `upgrade` takes no `--answers` or `--preset`.
+does `--yes`. `upgrade` takes no `--answers` or `--preset`. The saved
+answers include the preset's mount (`k1max`: offsets, orientation, scan
+height, calibration lines), which isn't asked: a later correction of the
+preset reaches your install only through a fresh one (`uninstall`, then
+`sh install.sh`) or an answers file.
 
 **Check** shows what is installed, whether the links point at this checkout,
 whether the driver and helper run, whether the socket exists, and the setup
@@ -390,6 +401,10 @@ sh /etc/init.d/S57freethebeam restart          # K1: the driver
 /etc/init.d/S55klipper_service restart         # K1: Klipper
 sudo systemctl restart lidar-direct klipper   # host (and lidar-helper)
 ```
+
+On a host the new udev rule is read but not applied to the module yet:
+replug its USB cable, or run `sudo udevadm trigger --subsystem-match=tty`
+after the print.
 
 **Refused: the checkout's path has a space in it.** The service and boot
 lines can't take a space (or one of `% " ' \ $ ;` and a backquote). Move

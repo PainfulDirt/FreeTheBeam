@@ -349,6 +349,23 @@ class Host(installbase.Base):
                       " systemctl restart lidar-direct lidar-helper)",
                       self.text())
 
+    def test_host_printing_no_udev_trigger(self):
+        # the trigger runs the rules of every tty again (the printer's MCU
+        # too): not under a print; the rules are read again all the same
+        self.mr.print_state = "printing"
+        self.install()
+        calls = self.calls()
+        self.assertIn("udevadm control --reload", calls)
+        self.assertEqual([c for c in calls if c.startswith(
+            "udevadm trigger")], [])
+        self.assertIn("printing: replug the LiDAR's USB cable or run `sudo"
+                      " udevadm trigger --subsystem-match=tty` after the"
+                      " print", self.text())
+        # idle: the trigger runs
+        self.mr.print_state = "standby"
+        self.install()
+        self.assertIn("udevadm trigger --subsystem-match=tty", self.calls())
+
     def test_host_paused_driver_not_restarted(self):
         self.mr.print_state = "paused"
         answers = os.path.join(self.tmp, "a.json")
@@ -401,6 +418,20 @@ class Helper(installbase.Base):
     def test_helper_bad_ip_refused(self):
         self.assertEqual(self.run_cli("helper", "192.168.1.34;reboot"), 1)
         self.assertEqual(self.calls(), [])
+
+    def test_helper_host_name_refused(self):
+        # the helper service lets in only the K1's address (the peer's
+        # IPv4 address, it listens on IPv4 only): a name, or an IPv6
+        # address, would never match
+        for name in ("k1max.local", "k1max", "10.0.1", "fd00::34"):
+            with self.subTest(name=name):
+                self.assertEqual(self.run_cli("helper", name), 1)
+                t = self.text()
+                self.assertIn("refused: %r" % (name,), t)
+                self.assertIn("IP address", t)
+                self.assertNotIn("or host name", t)
+                self.assertNotIn("or a host name", t)
+                self.assertEqual(self.calls(), [])
 
     def test_helper_needs_systemd(self):
         import shutil

@@ -4,6 +4,7 @@ found; --yes takes the defaults, --answers FILE (JSON) gives answers by key
 `upgrade`). A given answer always wins: a preset, the user's own [lidar] and
 the config only give defaults, also for the values that are not asked
 (quiet: the stock K1 Max mount, the calibration lines)."""
+import ipaddress
 import os
 import re
 
@@ -149,11 +150,25 @@ class Asker:
         return v
 
 
-IP = re.compile(r"^[A-Za-z0-9][A-Za-z0-9.\-]*$")
+def is_ip(v):
+    """v is an IPv4 address, written out (192.168.1.40). Not a host name:
+    the helper service and the K1's bridge let in a peer by its address,
+    which a name never equals; not IPv6: both listen on IPv4 only."""
+    if not isinstance(v, str):
+        return False
+    try:
+        ipaddress.IPv4Address(v)
+    except ValueError:
+        return False
+    return True
 
 
-def _check_host(v):
-    return None if IP.match(v) else "an IP address or a host name"
+IP_TEXT = ("the IP address, e.g. 192.168.1.40 (a host name never connects:"
+           " the other end lets in only that address)")
+
+
+def _check_ip(v):
+    return None if is_ip(v) else IP_TEXT
 
 
 def _helpers(target):
@@ -261,7 +276,11 @@ def collect(env, asker):
                            else "-1 or 1")
     d["scan_z"] = asker.ask("scan_z", "Nozzle height for scans (mm)",
                             d["scan_z"], "float", quiet=True)
-    if not q:
+    # the ruler only when a mount question is put to the user (not with
+    # --yes, upgrade, or all of them given)
+    if not q and asker.interactive and any(
+            k not in asker.given for k in ("x_offset", "y_offset",
+                                           "orientation", "mount_height")):
         asker.say("")
         asker.say("Where the LiDAR sits. Measure from the nozzle to the middle"
                   " of the laser line (the module's window), in mm. A ruler"
@@ -400,7 +419,7 @@ def collect(env, asker):
     a["helper_ip"] = None
     if h == "remote":
         asker.ask("helper_ip", "Helper computer's IP address",
-                  ul.get("helper_ip"), check=_check_host)
+                  ul.get("helper_ip"), check=_check_ip)
 
     # ---- the module (host: the udev rule names it by its USB serial)
     a["driver_serial"] = None

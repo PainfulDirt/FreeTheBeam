@@ -4,6 +4,7 @@ section must load into lidar.py, and the Simple AF hooks must render."""
 import json
 import os
 import re
+import shutil
 import sys
 import tempfile
 import unittest
@@ -241,6 +242,36 @@ class Hooks(unittest.TestCase):
         self.assertNotIn("[gcode_macro _START_PRINT_BED_MESH]", text)
         self.assertIn("_START_PRINT_BED_MESH", [m for m, line, f in manual])
 
+    def test_hooks_line_purge_is_the_users(self):
+        # Simple AF runs a user's LINE_PURGE ("the old way") in place of
+        # _LINE_PURGE: with Purge_Check off, _LIDAR_PURGE runs that one
+        env, a = machine("k1")
+        text = generate.hooks_cfg(env)[0]
+        self.assertIn('[gcode_macro _LIDAR_PURGE]\nvariable_line_purge:'
+                      ' "_LINE_PURGE"\n', text)
+        env, a = machine("k1", {
+            "usr/data/printer_data/config/client.cfg":
+                "[gcode_macro PAUSE]\ngcode:\n\n"
+                "[gcode_macro LINE_PURGE]\ngcode:\n  G1 X10 E5\n"})
+        text = generate.hooks_cfg(env)[0]
+        self.assertIn("[gcode_macro _SAF_LINE_PURGE]", text)
+        self.assertIn('[gcode_macro _LIDAR_PURGE]\nvariable_line_purge:'
+                      ' "LINE_PURGE"\n', text)
+        self.assertNotIn('"_LINE_PURGE"', text)
+
+    def test_hooks_users_lidar_purge_left_alone(self):
+        # the user's own _LIDAR_PURGE (their variable_line_purge): hooks.cfg,
+        # read after it, must not set the variable again
+        env, a = machine("k1", {
+            "usr/data/printer_data/config/client.cfg":
+                "[gcode_macro PAUSE]\ngcode:\n\n"
+                "[gcode_macro _LIDAR_PURGE]\n"
+                'variable_line_purge: "MY_PURGE"\ngcode:\n  MY_PURGE\n'})
+        text = generate.hooks_cfg(env)[0]
+        self.assertIn("[gcode_macro _SAF_LINE_PURGE]", text)
+        self.assertNotIn("_LIDAR_PURGE]", text)
+        self.assertNotIn("variable_line_purge", text)
+
     def test_hooks_on_a_host_are_manual(self):
         env, a = machine("pi")
         text, manual = generate.hooks_cfg(env)
@@ -286,6 +317,27 @@ class Moonraker(unittest.TestCase):
         texts, notes = generate.files(env, a, REPO)
         self.assertIn("managed_services: klipper\n", texts["moonraker.conf"])
 
+    def test_moonraker_instance_unit(self):
+        # --instance 2: Klipper's unit is klipper-2, Moonraker's managed
+        # service too
+        root = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, root, True)
+        fakeroot.pi(root, {
+            "home/pi/printer_2_data/config/printer.cfg":
+                fakeroot.PI_PRINTER_CFG,
+            "home/pi/printer_2_data/config/mainsail.cfg":
+                "[gcode_macro CANCEL_PRINT]\ngcode:\n",
+            "home/pi/printer_2_data/config/moonraker.conf": "[server]\n",
+            "etc/systemd/system/klipper-2.service": "[Service]\n"})
+        env = detect.detect(root, home="/home/pi", instance="2")
+        self.assertEqual(env.klipper_unit, "klipper-2")
+        a = ask.collect(env, ask.Asker(
+            {"x_offset": 30, "y_offset": 0, "mount_height": 20.5},
+            interactive=False, out=quiet))
+        conf = generate.files(env, a, REPO)[0]["moonraker.conf"]
+        self.assertIn("\nmanaged_services: klipper-2 lidar-direct"
+                      " lidar-helper\n", conf)
+
     def test_no_update_manager(self):
         env, a = machine("k1", update_manager=False)
         texts, notes = generate.files(env, a, REPO)
@@ -330,6 +382,47 @@ class NextSteps(unittest.TestCase):
         lines = t.splitlines()
         i = lines.index("   [gcode_macro _SAF_ON_CANCEL] (tuning.cfg):")
         self.assertEqual(lines[i + 1], "       _LIDAR_PRINT_CANCEL")
+
+    def test_next_steps_k1_users_line_purge_hint(self):
+        # the user's own _SAF_LINE_PURGE: _LIDAR_PURGE goes in place of
+        # their purge (else it purges twice with Purge_Check on)
+        env, a = machine("k1", {
+            "usr/data/printer_data/config/client.cfg":
+                "[gcode_macro PAUSE]\ngcode:\n\n"
+                "[gcode_macro _SAF_LINE_PURGE]\ngcode:\n  _LINE_PURGE\n"})
+        lines = generate.files(env, a, REPO)[0]["next-steps.txt"] \
+            .splitlines()
+        i = lines.index("   [gcode_macro _SAF_LINE_PURGE] (client.cfg):")
+        self.assertEqual(lines[i + 1], "       %s    # %s" % (
+            generate.PURGE, generate.PURGE_HINT))
+        self.assertIn("in place of your purge", generate.PURGE_HINT)
+        # without the hooks: the same hint
+        env, a = machine("k1", hooks=False)
+        lines = generate.files(env, a, REPO)[0]["next-steps.txt"] \
+            .splitlines()
+        self.assertIn("       %s    # %s" % (generate.PURGE,
+                                             generate.PURGE_HINT), lines)
+        # (the host's list has it as its "where")
+        self.assertIn(("START_PRINT", generate.PURGE, generate.PURGE_HINT),
+                      generate.HOST_HOOKS)
+
+    def test_next_steps_timing_needs_the_service(self):
+        # LIDAR_TIMING runs on the helper service: not without one
+        for kind, given in (("k1", {"helper": "none"}),
+                            ("pi", {"helper": "none"})):
+            with self.subTest(kind=kind):
+                env, a = machine(kind, **given)
+                t = generate.files(env, a, REPO)[0]["next-steps.txt"]
+                self.assertNotIn("LIDAR_TIMING", t)
+                self.assertIn("LIDAR_OFFSET_CALIBRATION", t)
+        for kind, given in (("k1", {}), ("k1", {"helper": "remote",
+                                                "helper_ip": "10.0.0.2"}),
+                            ("pi", {})):
+            with self.subTest(kind=kind, given=given):
+                env, a = machine(kind, **given)
+                t = generate.files(env, a, REPO)[0]["next-steps.txt"]
+                self.assertLess(t.index("LIDAR_TIMING"),
+                                t.index("LIDAR_OFFSET_CALIBRATION"))
 
     def test_manual_lines_already_there_not_listed(self):
         # a manually set-up K1: the hook's line is in the user's macro
@@ -540,6 +633,9 @@ class MeshHook(unittest.TestCase):
         self.assertRegex(sha, r"^[0-9a-f]{16}$")
         self.assertIn("sha256 %s)" % (sha,), texts["hooks.cfg"])
         self.assertEqual(notes["saf_mesh_sha"], sha)
+        # (read back from the copy's header: a kept hooks.cfg)
+        self.assertEqual(generate.copied_mesh_sha(texts["hooks.cfg"]), sha)
+        self.assertIsNone(generate.copied_mesh_sha("[gcode_macro X]\n"))
         self.assertIn("after a Simple AF update run sh install.sh upgrade"
                       " (hooks.cfg copies Simple AF's _START_PRINT_BED_MESH)",
                       texts["next-steps.txt"])

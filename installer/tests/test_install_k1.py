@@ -158,6 +158,33 @@ class K1(installbase.Base):
         self.assertEqual(self.calls().count("sh %s restart" % (INIT,)), 2)
         self.assertEqual(self.calls().count(KLIPPER), 2)
 
+    def test_k1_upgrade_replace(self):
+        # upgrade's refusal says to give --replace: then it goes on
+        self.install()
+        dst = self.real(self.plugins + "/lidar.py")
+        foreign = "/home/someone/other/klipper/lidar.py"
+        os.remove(dst)
+        os.symlink(foreign, dst)
+        before = self.snap()
+        n = len(self.calls())
+        self.assertEqual(self.run_cli("upgrade"), 1, self.text())
+        self.assertIn(foreign, self.text())
+        self.assertIn("--replace", self.text())
+        self.assertEqual(self.snap(), before)
+        self.assertEqual(self.calls()[n:], [])
+        self.assertEqual(self.run_cli("upgrade", "--replace"), 0,
+                         self.text())
+        self.assertNotIn("error", self.text())
+        for f in PLUGINS:
+            self.assertEqual(os.readlink(self.real(self.plugins + "/" + f)),
+                             os.path.join(REPO, "klipper", f))
+        # uninstall puts the foreign link back
+        self.assertEqual(self.run_cli("uninstall", "--yes"), 0, self.text())
+        self.assertEqual(os.readlink(dst), foreign)
+        for f in PLUGINS[1:]:
+            self.assertFalse(os.path.lexists(self.real(
+                self.plugins + "/" + f)), f)
+
     def test_k1_upgrade_not_installed_refused(self):
         before = self.snap()
         self.assertEqual(self.run_cli("upgrade"), 1)
@@ -393,6 +420,34 @@ class K1(installbase.Base):
                                " _START_PRINT_BED_MESH: sh install.sh"
                                " upgrade"])
 
+    def test_k1_check_simple_af_changed_hooks_kept(self):
+        # hooks.cfg edited by the user: an upgrade keeps it (the new copy
+        # goes to hooks.cfg.new), so its copy of the mesh macro is still
+        # the old one; check must not call it current
+        self.install()
+        self.put("/tmp/ai_server_uds", "")
+        hooks = self.ftb + "/hooks.cfg"
+        self.put(hooks, self.read(hooks) + "# mine\n")
+        p = self.cfg + "/start_end.cfg"
+        self.put(p, self.read(p).replace("ADAPTIVE=1", "ADAPTIVE=1 X=1"))
+        self.assertEqual(self.run_cli("upgrade"), 0, self.text())
+        self.assertIn("kept %s" % (hooks,), self.text())
+        self.assertEqual(self.run_cli("check"), 1, self.text())
+        bad = [ln for ln in self.lines if ln.startswith("[--]")]
+        self.assertEqual(len(bad), 1, bad)
+        self.assertTrue(bad[0].startswith(
+            "[--] Simple AF hooks: Simple AF changed _START_PRINT_BED_MESH"),
+            bad)
+        self.assertIn("hooks.cfg.new", bad[0])
+        # the user takes the new copy over: current again, also while the
+        # file stays theirs (kept)
+        new = self.read(hooks + ".new")
+        self.put(hooks, new + "# mine\n")
+        self.assertEqual(self.run_cli("upgrade"), 0, self.text())
+        self.assertIn("kept %s" % (hooks,), self.text())
+        self.assertEqual(self.run_cli("check"), 0, self.text())
+        self.assertIn("[ok] Simple AF hooks", self.text())
+
     def test_k1_check_not_installed(self):
         self.assertEqual(self.run_cli("check"), 1)
         self.assertIn("[--] install.json", self.text())
@@ -477,6 +532,22 @@ class K1(installbase.Base):
                 self.assertEqual(self.calls()[n:], [])
         self.mr.print_state = "complete"
         self.assertEqual(self.run_cli("uninstall", "--yes"), 0, self.text())
+
+    def test_k1_uninstall_print_started_while_asking(self):
+        # a print started while the question waited: asked again after the
+        # answer, the same refusal
+        self.install()
+        after = self.snap()
+        n = len(self.calls())
+
+        def yes_but_printing(prompt=""):
+            self.mr.print_state = "printing"
+            return "y"
+        self.assertEqual(self.run_cli("uninstall", inp=yes_but_printing), 1)
+        self.assertIn("refused: printing: run sh install.sh uninstall after"
+                      " the print", self.text())
+        self.assertEqual(self.snap(), after)
+        self.assertEqual(self.calls()[n:], [])
 
     def test_unexpected_error_in_a_dry_run_writes_nothing(self):
         from ftb import targets
@@ -684,6 +755,16 @@ class Scripts(unittest.TestCase):
                                stderr=subprocess.STDOUT,
                                universal_newlines=True)
             self.assertEqual(r.returncode, 0, rel + r.stdout)
+
+    def test_ci_checks_the_scripts(self):
+        # CI's "Shell syntax" step runs sh -n on every entry script
+        with open(os.path.join(REPO, ".github", "workflows",
+                               "tests.yml")) as f:
+            text = f.read()
+        step = text.split("- name: Shell syntax", 1)[1].split("- name:")[0]
+        for rel in ("install.sh", "get.sh", "k1max/lidar-start.sh",
+                    "helper/install.sh", "host/install.sh"):
+            self.assertIn("sh -n %s" % (rel,), step)
 
     def test_install_sh_runs(self):
         d = tempfile.mkdtemp()

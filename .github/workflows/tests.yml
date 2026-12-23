@@ -35,4 +35,4 @@ jobs:
       - name: Installer tests
         run: python -m unittest discover -s installer/tests -v
       - name: Shell syntax
-        run: sh -n k1max/lidar-start.sh && sh -n helper/install.sh && sh -n host/install.sh
+        run: sh -n install.sh && sh -n get.sh && sh -n k1max/lidar-start.sh && sh -n helper/install.sh && sh -n host/install.sh

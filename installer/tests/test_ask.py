@@ -169,6 +169,47 @@ class TestCollect(unittest.TestCase):
         with self.assertRaises(ask.AskError):
             self.k1(helper="remote")
 
+    def test_collect_k1_remote_helper_name_refused(self):
+        # the K1's bridge lets in only the helper's address (the peer's
+        # IPv4 address): a host name would never connect
+        for name in ("helper.local", "pi4", "10.0.1", "fd00::34"):
+            with self.subTest(name=name):
+                with self.assertRaises(ask.AskError) as cm:
+                    self.k1(helper="remote", helper_ip=name)
+                msg = str(cm.exception)
+                self.assertIn("helper_ip", msg)
+                self.assertIn("IP address", msg)
+                self.assertNotIn("or a host name", msg)
+        # interactive: said why, asked again
+        root = fakeroot.k1(tempfile.mkdtemp())
+        env = detect.detect(root)
+        out = Quiet()
+        typed = iter(["helper.local", "192.168.1.34"])
+
+        def inp(prompt=""):
+            return next(typed) if "IP address" in prompt else ""
+        a = ask.collect(env, ask.Asker({"helper": "remote"}, inp=inp,
+                                       out=out))
+        self.assertEqual(a["helper_ip"], "192.168.1.34")
+        self.assertIn("IP address", out.text())
+
+    def test_ruler_text_only_when_the_mount_is_asked(self):
+        # --yes, an answers file, upgrade: nothing is asked, no ruler
+        a, out = self.pi()
+        self.assertNotIn("Where the LiDAR sits", out.text())
+        root = fakeroot.pi(tempfile.mkdtemp())
+        env = detect.detect(root, home="/home/pi")
+        # interactive, the mount given: not asked either
+        out = Quiet()
+        ask.collect(env, ask.Asker(
+            {"x_offset": 30, "y_offset": 0, "orientation": "turned",
+             "mount_height": 20.5}, inp=lambda prompt="": "", out=out))
+        self.assertNotIn("Where the LiDAR sits", out.text())
+        # interactive, the mount asked
+        out = Quiet()
+        ask.collect(env, ask.Asker(inp=lambda prompt="": "", out=out))
+        self.assertIn("Where the LiDAR sits", out.text())
+
     def test_collect_pi_mount_answers(self):
         a, out = self.pi(x_offset=30, y_offset=0, mount_height=20.5,
                          orientation="turned")

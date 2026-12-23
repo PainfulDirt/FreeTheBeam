@@ -299,7 +299,8 @@ def cmd_install(o, inp, out, tools):
     try:
         if upgrade:
             new, steps = targets.upgrade(env, o.repo, plan, state=state,
-                                         out=out, printing=_printing(mr))
+                                         out=out, printing=_printing(mr),
+                                         replace=o.replace)
         else:
             a = ask.collect(env, asker)
             out("")
@@ -345,13 +346,17 @@ def cmd_uninstall(o, inp, out, tools):
     mr = moonraker.Moonraker(o.moonraker)
     # the driver stops with its service: a LiDAR command in the print would
     # fail and stop it (unknown, Moonraker down: it goes on)
+    printing = targets.Refused("printing: run sh install.sh uninstall after"
+                               " the print")
     if _printing(mr):
-        raise targets.Refused("printing: run sh install.sh uninstall after"
-                              " the print")
+        raise printing
     if not (o.yes or o.dry_run):
         if inp("Take FreeTheBeam off this printer? [y/N] ").strip().lower() \
                 not in ("y", "yes"):
             raise targets.Refused("not confirmed: nothing was changed")
+        # (a print may have started while the question waited)
+        if _printing(mr):
+            raise printing
     plan = actions.Plan(env, o.dry_run, out, tools=tools)
     left, moved = targets.uninstall(env, plan, record)
     out("")
