@@ -203,6 +203,20 @@ class SwitchesWithoutPins(unittest.TestCase):
         ys = [float(ln.split("Y")[1].split()[0]) for ln in rows]
         self.assertGreaterEqual(min(ys), 80.0)
         self.assertLessEqual(max(ys), 92.0)
+        # the prime line twice the flow of a row, the rows alternating; in
+        # all about the patch's volume plus the prime line (filament mm)
+        e = 0.2 * 0.45 / (3.14159 * (1.75 / 2) ** 2)
+        ex = [ln for ln in out if ln.startswith("G1 X")]
+        es = [float(ln.split(" E")[1].split()[0]) for ln in ex]
+        self.assertAlmostEqual(es[0], 20 * e * 2, places=4)
+        for v in es[1:]:
+            self.assertAlmostEqual(v, 20 * e, places=4)
+        xs = [float(ln.split("X")[1].split()[0]) for ln in ex[1:4]]
+        self.assertEqual(xs, [100.0, 120.0, 100.0])
+        vol = 20 * (int(12 / 0.45) + 1 + 2) * 0.45 * 0.2
+        self.assertAlmostEqual(sum(es), vol / (3.14159 * 0.875 ** 2),
+                               places=2)
+        self.assertEqual(out[-2], "G0 Z2.2 F1200")
 
     def test_layer_check_hook(self):
         self.assertEqual(render("gcode_macro _LIDAR_LAYER_CHECK", {},
@@ -228,6 +242,30 @@ class SwitchesWithoutPins(unittest.TestCase):
             if sec.startswith("output_pin "):
                 self.assertEqual(c.get(sec, "value"), "0", sec)
 
+    def test_switch_map_and_preflight_switches(self):
+        # ported from the development K1 Max's config integration tests:
+        # every mapped switch exists, each with its own variable, and each
+        # switch _LIDAR_PREFLIGHT watches is mapped (read without pins)
+        c = configparser.RawConfigParser(strict=False)
+        c.read(CFG)
+        m = eval(c.get("gcode_macro _LIDAR_SWITCHES", "variable_map"),
+                 {}, {})
+        self.assertEqual(len(set(m.values())), len(m))
+        for pin in m:
+            self.assertIn("output_pin " + pin, c.sections())
+            self.assertTrue(c.get("output_pin " + pin, "pin").startswith(
+                "virtual_pin:"), pin)
+        sw = eval(c.get("gcode_macro _LIDAR_PREFLIGHT", "variable_switches"),
+                  {}, {})
+        for p in ("LiDAR_Mesh", "First_Layer_Check", "First_Layer_Learn",
+                  "Plate_Check", "LiDAR_Soak", "Purge_Check"):
+            self.assertIn(p, sw)
+        for p in sw:
+            self.assertIn(p, m)
+            out = render("gcode_macro _LIDAR_PREFLIGHT", {m[p]: 1},
+                         switches=sw, rawparams="PLATE=x",
+                         status={"gcode_macro _LIDAR_SWITCHES": {"map": m}})
+            self.assertEqual(out, ["LIDAR_PREFLIGHT PLATE=x"], p)
 
 
 @unittest.skipIf(jinja2 is None, "jinja2 not installed")
