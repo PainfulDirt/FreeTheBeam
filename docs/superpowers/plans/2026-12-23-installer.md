@@ -225,7 +225,7 @@ only in tests, when installed.
 - `files(env, a, repo) -> dict[str, str]`: the paths relative to
   `freethebeam/` mapped to their text, for `freethebeam.cfg`, `lidar.cfg`,
   `macros.cfg`, `hooks.cfg` (k1 with hooks only), `moonraker.conf` (when
-  `update_manager` or `webcam` is on) and `next-steps.txt`.
+  `update_manager` is on) and `next-steps.txt`.
   `user.cfg` comes from `user_cfg()`, and is written only when missing.
 - `macros_cfg(env, example_text) -> (text, skipped)`:
   - drops the sections that the user's config (outside `freethebeam/`)
@@ -246,8 +246,8 @@ only in tests, when installed.
       `_LIDAR_PRINT_SCAN {rawparams}`;
     - `_SAF_END_PRINT_START`: `_LIDAR_PRINT_END`;
     - `_SAF_ON_CANCEL`: `_LIDAR_PRINT_CANCEL`.
-  - Each one keeps a call to the user's earlier macro? No: each one is
-    generated only when the user has none.
+  - Each one is generated only when the user's config has no macro of
+    that name.
 - `lidar_cfg(env, a) -> str`:
   - the `[lidar]` options from the answers. `service` is
     `127.0.0.1:7131` + `service_local: True` (local),
@@ -265,9 +265,9 @@ only in tests, when installed.
     `origin: https://github.com/PainfulDirt/FreeTheBeam.git`,
     `primary_branch: main`, and `managed_services: klipper` (+
     `lidar-direct lidar-helper` on a host);
-  - `[webcam lidar]` with `stream_url /lidar-cam/?action=stream`? No:
-    `http://<host>:8081/stream` and `snapshot_url http://<host>:8081/snapshot`,
-    the driver's own paths (check `driver/lidar-direct.py`).
+  - no webcam here: a config-defined webcam is read-only in Moonraker,
+    and the driver's `--webcam` switch toggles a database entry (Task 5
+    `add_webcam`).
 - `next_steps(env, a, manual, skipped) -> str`: the hook lines (manual), the
   slicer START_PRINT line with `PRINT_MIN/PRINT_MAX/FILAMENT_*`, the
   layer-change G-code, and the first calibrations in order.
@@ -304,13 +304,18 @@ only in tests, when installed.
   - `.gcode(script, timeout=60) -> list[str]`: the console lines that
     the script printed, from `/server/gcode_store` after the call's
     start time;
-  - `.wait_ready(timeout=90) -> bool`.
+  - `.wait_ready(timeout=90) -> bool`;
+  - `.add_webcam(name, url)`: POST `/server/webcams/post`, service
+    `mjpegstreamer-adaptive`, stream and snapshot URL
+    `http://<ip>:8081/snapshot`; `.remove_webcam(name)`;
+    `.webcams() -> list[str]`.
 
 - [ ] Step 1: tests against an `http.server` fake in a thread:
   - `test_status_unreachable_none`;
   - `test_idle_printing_false`;
   - `test_gcode_returns_new_lines`;
-  - `test_wait_ready`.
+  - `test_wait_ready`;
+  - `test_webcam_add_remove`.
 - [ ] Steps 2-4: fail, implement, pass.
 - [ ] Step 5: commit "installer: moonraker client".
 

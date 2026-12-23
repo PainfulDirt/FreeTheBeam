@@ -145,7 +145,7 @@ line, `[include freethebeam/freethebeam.cfg]`. The line goes before the
 | `macros.cfg` | `klipper/lidar.example.cfg`, without the virtual-pin switches when there are no virtual pins, and without the macros the user already defines elsewhere (listed) | same |
 | `hooks.cfg` | Simple AF `_SAF_*` hooks (only free ones) and `_START_PRINT_BED_MESH` → `_LIDAR_START_PRINT_MESH` with SAF's own after-mesh hook kept | same |
 | `user.cfg` | empty with comments: your overrides (a later `[lidar]` overrides single options) | never touched |
-| `moonraker.conf` | `[update_manager freethebeam]` (git_repo, `managed_services`) and the optional `[webcam lidar]`; included from moonraker.conf | rewritten if unchanged |
+| `moonraker.conf` | `[update_manager freethebeam]` (git_repo, `managed_services`); included from moonraker.conf. The LiDAR webcam goes in through Moonraker's API instead (a config-defined webcam is read-only; the driver's `--webcam` switch toggles a database entry), and `uninstall` removes it | rewritten if unchanged |
 | `next-steps.txt` | hook lines still to add, the slicer's START_PRINT line and layer-change G-code, the first calibrations | rewritten |
 | `install.json` | version, answers, sha256 of each generated file, record of every action | rewritten |
 | `backup/<stamp>/` | each file the installer changed, as it was | kept |
