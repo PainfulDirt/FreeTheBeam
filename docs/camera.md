@@ -47,12 +47,19 @@ edges, so their **width** repeats to 2-3 µm between pictures.
 ## Webcam
 
 ```
-lidar-direct.py --camera-port 8081 [--camera-switch "output_pin LiDAR_Camera"]
+lidar-direct.py --camera-port 8081 [--camera-bind ADDR]
+                [--camera-switch "output_pin LiDAR_Camera"]
                 [--moonraker http://127.0.0.1:7125] [--webcam LiDAR]
 ```
 
 - `http://<printer>:8081/` shows the camera, `/snapshot` returns one JPEG
-  (`?res=0..3`, `light=0` without the fill light).
+  (`?res=0..1`, higher is served as 1 = 800x600; `light=0` without the fill
+  light). A capture gives up after 4 s (it holds the module's serial port);
+  the helper's calibration photos (`ir_photo`) keep resolution 3 and 15 s.
+  The page sends no CORS header: only pages of the printer's own address
+  can read the pictures from scripts (an `<img>` or a webcam entry still
+  shows them). `--camera-bind ADDR`: listen on that address only (default
+  all).
 - Only while the switch is on: a Klipper object with a `value`, read from
   Moonraker every 3 s. The default is the `LiDAR_Camera` output pin from
   `lidar.example.cfg` (a virtual pin on Simple AF). Mainline Klipper without

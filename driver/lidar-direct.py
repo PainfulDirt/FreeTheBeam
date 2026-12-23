@@ -22,9 +22,14 @@
 # 1}): the module captures continuously, ~10.7 instead of ~5 frames/s, each
 # frame ~1 frame older (LIDAR_TIMING per mode). Applied after every init.
 #
-# IR camera (--camera-port N): http://printer:N/ shows it, /snapshot returns
-# one JPEG (?res=0..3, default 0 = 800x300, 512x288 16:9 on patched
-# firmware >= 1.0.17; light=0 without the fill light). Only while the camera switch is on
+# IR camera (--camera-port N [--camera-bind ADDR], default all addresses):
+# http://printer:N/ shows it, /snapshot returns one JPEG (?res=0..1, higher
+# is served as 1 (CAMERA_MAX_RES); default 0 = 800x300, 512x288 16:9 on
+# patched firmware >= 1.0.17; light=0 without the fill light). A capture
+# gives up after CAMERA_CAPTURE_TIMEOUT s, so the page never holds the port
+# for long; the calibrations' ir_photo keeps res 3 and 15 s. No CORS
+# header: only pages of the printer's own origin may read the pictures from
+# scripts. Only while the camera switch is on
 # (--camera-switch, a Klipper object with a "value" read from Moonraker,
 # default "output_pin LiDAR_Camera"; "none" = always on). A picture is only
 # taken when no client has used the LiDAR for 10 s; otherwise the last one
@@ -38,7 +43,8 @@
 # intrinsics; only type 2 (JPEG) is ever asked from the module.
 #
 #   lidar-direct.py [--socket PATH] [--port DEV] [--stream-mode 0|1]
-#                   [--camera-port N] [--camera-switch OBJECT|none]
+#                   [--camera-port N] [--camera-bind ADDR]
+#                   [--camera-switch OBJECT|none]
 #                   [--moonraker URL] [--webcam NAME] [--version]
 #
 # This file may be distributed under the terms of the GNU GPLv3 license.
@@ -66,6 +72,10 @@ import lidar_serial as ls  # noqa: E402
 ETX = b"\x03"
 LOG = "/tmp/lidar-direct.log"
 BAD_PARAM = 103
+# the camera page: at most res 1 (800x600) per picture, and a capture
+# may take at most this long (s) while it holds the serial port
+CAMERA_MAX_RES = 1
+CAMERA_CAPTURE_TIMEOUT = 4.0
 # termios.error is not an OSError: EIO while the USB serial device
 # re-enumerates must not escape as an unexpected exception
 PORT_ERRORS = (OSError, termios.error)
@@ -178,8 +188,10 @@ def jpeg_size(data):
 
 
 class Server:
-    def __init__(self, sock_path, port, stream_mode=0, camera_port=None):
+    def __init__(self, sock_path, port, stream_mode=0, camera_port=None,
+                 camera_bind=""):
         self.sock_path = sock_path
+        self.camera_bind = camera_bind
         # IR camera over HTTP (camera_port): a picture is only taken while the
         # LiDAR is idle (no client request for CAMERA_IDLE s, no stream);
         # otherwise the last one is served
@@ -634,7 +646,9 @@ class Server:
         state = "live"
         try:
             self.light(light)
-            self.cam_jpeg, self.cam_time = d.capture_jpeg(res), time.monotonic()
+            self.cam_jpeg, self.cam_time = d.capture_jpeg(
+                min(res, CAMERA_MAX_RES),
+                timeout=CAMERA_CAPTURE_TIMEOUT), time.monotonic()
         except ls.LidarError as e:
             state = "cached (%s)" % (e,)
             log("camera: %s" % (e,))
@@ -694,7 +708,7 @@ class Server:
             else:
                 body, ctype, status, extra = b"not found", "text/plain", "404 Not Found", ""
             conn.sendall(("HTTP/1.0 %s\r\nContent-Type: %s\r\nContent-Length: %d\r\n"
-                          "Cache-Control: no-store\r\nAccess-Control-Allow-Origin: *\r\n"
+                          "Cache-Control: no-store\r\n"
                           "%s\r\n" % (status, ctype, len(body), extra)).encode() + body)
         except OSError:
             pass
@@ -792,7 +806,7 @@ class Server:
         if self.camera_port:
             web = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
             web.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-            web.bind(("", self.camera_port))
+            web.bind((self.camera_bind, self.camera_port))
             web.listen(4)
         with self.lock:
             self.ensure_ready()
@@ -801,7 +815,8 @@ class Server:
         if web is not None:
             for fn, args in ((self.camera_server, (web,)), (self.camera_monitor, ())):
                 threading.Thread(target=fn, args=args, daemon=True).start()
-            log("IR camera on http port %d" % (self.camera_port,))
+            log("IR camera on http %s:%d" % (self.camera_bind or "*",
+                                             self.camera_port))
         clients = {}   # socket -> receive buffer
         try:
             while True:
@@ -868,6 +883,9 @@ def parse_args(argv):
     ap.add_argument("--camera-port", type=int, default=None,
                     help="serve the IR camera over HTTP on this port "
                          "(default: off)")
+    ap.add_argument("--camera-bind", default="",
+                    help="address the camera's HTTP port listens on "
+                         "(default: all)")
     ap.add_argument("--camera-switch", default="output_pin LiDAR_Camera",
                     help="Klipper object whose value switches the camera "
                          "on, read from Moonraker; 'none' = always on "
@@ -895,7 +913,7 @@ def main():
     signal.signal(signal.SIGTERM, stop)
     try:
         srv = Server(args.socket, args.port, args.stream_mode,
-                     args.camera_port)
+                     args.camera_port, args.camera_bind)
         srv.set_moonraker(args.moonraker, args.camera_switch, args.webcam)
         srv.serve()
     except SystemExit:

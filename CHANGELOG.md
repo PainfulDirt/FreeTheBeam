@@ -46,6 +46,11 @@ helper service, bridge, camera) and new checks around the print.
   (no nozzle) count as the 0.4 nozzle's: read when the new key has no
   value, never written. `FILAMENT_STATUS [NOZZLE=]` lists them per nozzle;
   aliases hold for every nozzle.
+- Driver: the camera page serves at most resolution 1 (800x600) and gives
+  up a capture after 4 s, so a page can't hold the serial port for long
+  (the calibration photos keep resolution 3 and 15 s); it sends no
+  `Access-Control-Allow-Origin: *` header any more. New option
+  `--camera-bind ADDR` (default all addresses).
 - `FILAMENT_APPLY` keeps saved values within limits when it applies them
   (flow 0.8-1.2 also for plain numbers, Z offset ±0.15 mm) and says
   "clamped from"; a G-code line that fails is answered with `!!` (and
