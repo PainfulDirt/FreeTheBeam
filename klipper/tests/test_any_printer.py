@@ -139,6 +139,13 @@ class TestTouch(unittest.TestCase):
         L._touch_heat(wait=True)
         self.assertEqual(log, ["M104 S170", "M109 S170", "MY_WIPE"])
         self.assertNotIn("gcode_macro _LOAD_CELL_TOUCH_Z", objs["_looked_up"])
+        # a hotter nozzle: waits until it has cooled (M109 doesn't, MPC)
+        objs["_nozzle"][0] = 230.0
+        del log[:]
+        L._touch_heat(wait=True)
+        self.assertEqual(log, ["M104 S170",
+                               "TEMPERATURE_WAIT SENSOR=extruder MAXIMUM=175",
+                               "MY_WIPE"])
 
 
 class FakeConfig:

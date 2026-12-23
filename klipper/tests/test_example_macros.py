@@ -27,7 +27,7 @@ def load_macros():
 
 
 def render(section, saved, pins=None, params=None, fstore=None,
-           **variables):
+           status=None, **variables):
     env = jinja2.Environment("{%", "%}", "{", "}")
     printer = Status({
         "save_variables": {"variables": saved},
@@ -42,6 +42,7 @@ def render(section, saved, pins=None, params=None, fstore=None,
     })
     if fstore is not None:
         printer["filament_store"] = fstore
+    printer.update(status or {})
     for name, value in (pins or {}).items():
         printer["output_pin " + name] = {"value": value}
     ctx = dict(variables, printer=printer, params=params or {})
@@ -164,6 +165,19 @@ class CalibrationMacros(unittest.TestCase):
         self.assertIn("SET_PRESSURE_ADVANCE ADVANCE=0.04", out)
         self.assertEqual(render("gcode_macro _LIDAR_PRINT_CANCEL", {}),
                          ["FIRST_LAYER_SCAN PHASE=cancel"])
+
+    def test_touch_temp_waits_for_a_cooling_nozzle(self):
+        def touch_temp(temp, wipe=None):
+            return render("gcode_macro _LIDAR_TOUCH_TEMP", {}, status={
+                "extruder": {"temperature": temp, "target": 0.0},
+                "configfile": {"settings": {"lidar": {
+                    "touch_temp": 150.0, "touch_wipe_gcode": wipe}}}})
+        self.assertEqual(touch_temp(230.0), [
+            "M104 S150", "TEMPERATURE_WAIT SENSOR=extruder MAXIMUM=155",
+            "M109 S150"])
+        self.assertEqual(touch_temp(25.0, "CLEAN_NOZZLE"),
+                         ["M109 S150", "CLEAN_NOZZLE"])
+        self.assertEqual(touch_temp(155.0), ["M109 S150"])
 
     def test_first_layer_after_primes(self):
         self.assertEqual(render("gcode_macro _FIRST_LAYER_AFTER", {},

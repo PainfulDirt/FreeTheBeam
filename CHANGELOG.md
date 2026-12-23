@@ -24,6 +24,10 @@ helper service, bridge, camera) and new checks around the print.
   command active (it was left with none).
 - `LIDAR_TIMING` keeps only each frame's median distance, not the raw
   frames (a long run held megabytes in the Klipper process).
+- Nozzle touches (mesh level 5, and `_LIDAR_TOUCH_TEMP` before
+  `LIDAR_MESH_CALIBRATION`) wait for a hotter nozzle to cool to `touch_temp`
+  + 5 °C first: Kalico's M109 under MPC does not wait while the nozzle
+  cools, so the touches could start at print temperature.
 
 ### Upgrading
 - New module `klipper/lidar_checks.py`, imported by `lidar.py`: link it

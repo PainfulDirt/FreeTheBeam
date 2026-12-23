@@ -3803,9 +3803,15 @@ class Lidar:
                                 " load_cell, probe or gcode")
 
     def _touch_heat(self, wait, wipe=True):
-        """Nozzle to touch_temp (M109 with wait), then touch_wipe_gcode."""
+        """Nozzle to touch_temp (with wait: also until a hotter nozzle has
+        cooled, _wait_nozzle), then touch_wipe_gcode."""
         run = self.gcode.run_script_from_command
-        run("%s S%.0f" % ("M109" if wait else "M104", self.touch_temp))
+        if wait:
+            # (M109 does not wait while the nozzle cools, e.g. Kalico's
+            # under MPC: a touch at print temperature marks the plate)
+            self._wait_nozzle(self.touch_temp)
+        else:
+            run("M104 S%.0f" % (self.touch_temp,))
         if wait and wipe and self.touch_wipe_gcode:
             run(self.touch_wipe_gcode)
 
@@ -4371,6 +4377,15 @@ class Lidar:
                 level, how, nx, ny, x0, x1, y0, y1, res["range"], secs,
                 "" if twist else ", NO twist table", extra))
         return res
+
+    def _wait_nozzle(self, temp):
+        """Set the nozzle to temp and wait until it is there, cooling
+        included (lidar_checks.nozzle_wait_script)."""
+        heater = self.printer.lookup_object("toolhead").get_extruder() \
+            .get_heater()
+        cur = heater.get_temp(self.reactor.monotonic())[0]
+        self.gcode.run_script_from_command(
+            lidar_checks.nozzle_wait_script(cur, temp))
 
     def _mesh_fine(self, gcmd, o, xs, ys, z, twist, touch):
         # strips that use the whole laser line (+-14mm), side by side,

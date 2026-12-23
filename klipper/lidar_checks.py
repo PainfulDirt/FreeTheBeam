@@ -73,3 +73,17 @@ def check_each(items, spec, what):
         except BadReply as e:
             raise BadReply("%s[%d]: %s" % (what, i, e))
     return items
+
+
+def nozzle_wait_script(current, target):
+    """G-code that brings the nozzle to target and waits for it, cooling
+    included (M109 does not wait while the nozzle cools). Mirrors
+    nozzle_wipe._temp: target 0 turns the heater off without a wait (a wait
+    for MAXIMUM=5 never ends); the floor of 40 keeps a low target's wait
+    reachable."""
+    if target <= 0:
+        return "M104 S0"
+    if current > target + 5:
+        return ("M104 S%.0f\nTEMPERATURE_WAIT SENSOR=extruder MAXIMUM=%.0f"
+                % (target, max(target + 5, 40)))
+    return "M109 S%.0f" % (target,)

@@ -403,3 +403,52 @@ class TestTiming(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestNozzleWait(unittest.TestCase):
+    """The LiDAR mesh's touches wait for a cooling nozzle too (C2)."""
+
+    def test_wait_script_cooling(self):
+        self.assertEqual(
+            lidar_checks.nozzle_wait_script(220, 150),
+            "M104 S150\nTEMPERATURE_WAIT SENSOR=extruder MAXIMUM=155")
+
+    def test_wait_script_heating(self):
+        self.assertEqual(lidar_checks.nozzle_wait_script(25, 150),
+                         "M109 S150")
+
+    def test_wait_script_zero_no_wait(self):
+        self.assertEqual(lidar_checks.nozzle_wait_script(200, 0), "M104 S0")
+
+    def test_wait_script_floor_40(self):
+        self.assertIn("MAXIMUM=40", lidar_checks.nozzle_wait_script(100, 20))
+
+    def test_wait_script_within_5_is_m109(self):
+        self.assertEqual(lidar_checks.nozzle_wait_script(155, 150),
+                         "M109 S150")
+
+    def test_mesh_touch_waits_for_cooling(self):
+        # a nozzle-touch command (touch: gcode); touch_grid is replaced
+        lidar, printer = make_lidar(options={
+            "touch": "gcode", "touch_result": "nozzle_touch:last_z"})
+        printer.add_object("nozzle_touch", object())
+        printer.lookup_object("toolhead").extruder.heater.temp = 230.0
+        scripts = printer.lookup_object("gcode").scripts
+        lidar._scan_dwell = Recorder(result=(10, 1.0, 0))
+
+        def touch(*args, **kwargs):
+            scripts.append("<touch>")
+            return []
+        lidar.touch_grid = touch
+        lidar._svc = Recorder(result={"ok": True, "result": {
+            "ok": True, "matrix": [[0.0] * 4 for _ in range(4)],
+            "range": 0.1, "tilt": 0.0, "seams": []}})
+        lidar._load_mesh = Recorder()
+        run_command(printer, "LIDAR_BED_MESH", LEVEL="5")
+        self.assertIn("<touch>", scripts)
+        first_touch = scripts.index("<touch>")
+        waits = [i for i, s in enumerate(scripts)
+                 if "TEMPERATURE_WAIT SENSOR=extruder MAXIMUM=155" in s]
+        self.assertTrue(waits, scripts)
+        self.assertLess(waits[0], first_touch)
+        self.assertFalse(any("M109 S150" in s for s in scripts), scripts)

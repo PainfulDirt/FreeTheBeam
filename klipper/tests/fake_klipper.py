@@ -41,19 +41,23 @@ class Gcmd:
 
 def make_lidar(axis_min=(-2.0, -2.0), axis_max=(306.5, 306.0),
                offset=(-36.0, -21.2), zero_ref=None, load_cell=False,
-               probe_offsets=None, on_gcode=None, **attrs):
-    """Returns (lidar object, log of G-code lines, objects by name)."""
+               probe_offsets=None, on_gcode=None, nozzle_temp=25.0, **attrs):
+    """Returns (lidar object, log of G-code lines, objects by name).
+    objs["_nozzle"][0] is the nozzle temperature (nozzle_temp)."""
     log = []
     looked_up = []
     saved = {}
     t = [0.0]
     lc = Obj(last_z_result=None)
     probe_status = {"last_z_result": None}
+    nozzle = [nozzle_temp]
+    heater = Obj(get_temp=lambda e: (nozzle[0], 0.0))
     objs = {
         "toolhead": Obj(get_status=lambda e: {
             "homed_axes": "xyz",
             "axis_minimum": [axis_min[0], axis_min[1], -10.0, 0.0],
-            "axis_maximum": [axis_max[0], axis_max[1], 250.0, 0.0]}),
+            "axis_maximum": [axis_max[0], axis_max[1], 250.0, 0.0]},
+            get_extruder=lambda: Obj(get_heater=lambda: heater)),
         "save_variables": Obj(allVariables=saved),
         "bed_mesh": Obj(get_mesh=lambda: None, set_mesh=lambda m: None,
                         bmc=Obj(zero_ref_pos=zero_ref)),
@@ -98,6 +102,7 @@ def make_lidar(axis_min=(-2.0, -2.0), axis_max=(306.5, 306.0),
     for k, v in attrs.items():
         setattr(L, k, v)
     objs["_looked_up"] = looked_up
+    objs["_nozzle"] = nozzle
     objs["_probe_status"] = probe_status
     return L, log, objs
 
