@@ -7,6 +7,26 @@ between minor versions).
 
 ## [Unreleased]
 
+Brings FreeTheBeam up to the development K1 Max's state of 2026-12-21: the
+fixes of a review of the LiDAR code (service replies, laser, meshes, timing,
+helper service, bridge, camera) and new checks around the print.
+
+### Fixed
+- **Service replies are checked** before they are read: a reply without a
+  key, or with a value of the wrong type (an older or broken helper), ends
+  as a command error ("LiDAR service: bad reply to ...") instead of an
+  internal error, which shut Klipper down. `LIDAR_BED_MESH FALLBACK=1`
+  falls back to the probe mesh on any error, and a failed first-layer check
+  (any error) is skipped with one console line; the print goes on.
+- When ending a scan fails (helper gone, timeout), the plugin switches the
+  laser off at the driver itself.
+
+### Upgrading
+- New module `klipper/lidar_checks.py`, imported by `lidar.py`: link it
+  next to `lidar.py` (install-k1max.md, install-other-printer.md). Run
+  `helper/install.sh` or `host/install.sh --helper` again: the helper needs
+  it too.
+
 ## [0.6.0] - 2026-12-16
 
 Brings FreeTheBeam up to the development K1 Max's state of 2026-12-14: the

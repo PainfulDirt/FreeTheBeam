@@ -438,9 +438,11 @@ class PrinterSide(unittest.TestCase):
         return seen[0]["plan"], g.said, out
 
     def result(self):
+        # every key lidar.py reads (a partial reply skips the check: L1)
         return {"ok": True, "median": 0.12, "error": -0.08, "p05": 0.1,
-                "p95": 0.2, "area_mm2": 100.0, "cells": 200,
-                "drift": {"plane": [0.0, 0.0, 0.0], "bowl": 0.0},
+                "p95": 0.2, "area_mm2": 100.0, "cells": 200, "height": 0.2,
+                "drift": {"plane": [0.0, 0.0, 0.0], "bowl": 0.0,
+                          "bare_rms": 0.005},
                 "tilt_um_per_100mm": None, "objects": [
                     {"name": "a", "cells": 200, "cells_in": 400,
                      "cells_all": 450, "any_in": 200, "rows_in": 30,

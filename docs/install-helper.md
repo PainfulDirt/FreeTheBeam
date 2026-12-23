@@ -36,8 +36,9 @@ need numpy and PIL on the helper: `apt install python3-numpy python3-pil`
    sh helper/install.sh PRINTER_IP
    ```
 
-   It copies `klipper/lidar.py` and `helper/lidar_*.py` (the service, the
-   camera, PA/flow planning and flow-band modules) to `/opt/k1-lidar/`, installs the `k1-lidar` systemd unit (listening on
+   It copies `klipper/lidar.py`, `klipper/lidar_checks.py` and
+   `helper/lidar_*.py` (the service, the camera, PA/flow planning and
+   flow-band modules) to `/opt/k1-lidar/`, installs the `k1-lidar` systemd unit (listening on
    :7131, data in `/var/lib/k1-lidar`, accepting only `PRINTER_IP`) and
    starts it. Run it again after every update: the helper and the printer
    must run the same `lidar.py`.

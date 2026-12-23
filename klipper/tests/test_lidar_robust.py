@@ -1,0 +1,298 @@
+"""LiDAR plugin robustness (W3): checked service replies (L1), the laser off
+after a failed scan end (L2). Run from the repo root:
+
+    python3 -m unittest discover -s klipper/tests -p 'test_lidar_robust.py'
+"""
+import logging
+import unittest
+
+from lidar_fixture import (Recorder, command_error, gcmd, make_lidar,
+                           run_command)
+
+import lidar_checks
+
+
+def setUpModule():
+    # the plugin logs the errors it catches (logging.exception): expected
+    logging.disable(logging.CRITICAL)
+
+
+def tearDownModule():
+    logging.disable(logging.NOTSET)
+
+
+def _mesh_reply(nx=4, ny=4, **extra):
+    res = {"ok": True, "matrix": [[0.0] * nx for _ in range(ny)],
+           "range": 0.1, "spread": 0.01}
+    res.update(extra)
+    return {"ok": True, "result": res}
+
+
+class TestCheckReply(unittest.TestCase):
+    def test_check_reply_missing_key(self):
+        with self.assertRaises(lidar_checks.BadReply) as cm:
+            lidar_checks.check_reply({"drift": {}}, (("drift.plane", list),))
+        self.assertIn("drift.plane", str(cm.exception))
+        self.assertIn("missing", str(cm.exception))
+
+    def test_check_reply_wrong_type(self):
+        with self.assertRaises(lidar_checks.BadReply) as cm:
+            lidar_checks.check_reply({"matrix": None}, (("matrix", list),))
+        self.assertEqual(str(cm.exception),
+                         "matrix: expected list, got NoneType")
+
+    def test_check_reply_ok_returns_res(self):
+        res = {"ok": True, "drift": {"plane": [0.0, 1.0, 2.0],
+                                     "bare_rms": 0.01}}
+        out = lidar_checks.check_reply(res, (
+            ("drift.plane", list, 3), ("drift.bare_rms", lidar_checks.NUMBER)))
+        self.assertIs(out, res)
+
+    def test_check_reply_min_len(self):
+        with self.assertRaises(lidar_checks.BadReply) as cm:
+            lidar_checks.check_reply({"drift": {"plane": [0.0]}},
+                                     (("drift.plane", list, 3),))
+        self.assertIn("drift.plane", str(cm.exception))
+
+    def test_check_reply_bool_is_not_a_number(self):
+        with self.assertRaises(lidar_checks.BadReply):
+            lidar_checks.check_reply({"range": True},
+                                     (("range", lidar_checks.NUMBER),))
+
+    def test_check_reply_not_a_dict(self):
+        with self.assertRaises(lidar_checks.BadReply):
+            lidar_checks.check_reply(None, (("matrix", list),))
+        with self.assertRaises(lidar_checks.BadReply):
+            lidar_checks.check_reply({"drift": None}, (("drift.plane", list),))
+
+    def test_check_reply_optional_none(self):
+        spec = (("tilt", (list, type(None)), 2),)
+        lidar_checks.check_reply({"tilt": None}, spec)
+        lidar_checks.check_reply({"tilt": [1.0, 2.0]}, spec)
+        with self.assertRaises(lidar_checks.BadReply):
+            lidar_checks.check_reply({"tilt": [1.0]}, spec)
+
+    def test_check_each(self):
+        spec = (("name", object), ("cells", lidar_checks.NUMBER))
+        lidar_checks.check_each([{"name": "a", "cells": 3}], spec, "objects")
+        with self.assertRaises(lidar_checks.BadReply) as cm:
+            lidar_checks.check_each([{"name": "a", "cells": 3}, None], spec,
+                                    "objects")
+        self.assertIn("objects[1]", str(cm.exception))
+        with self.assertRaises(lidar_checks.BadReply) as cm:
+            lidar_checks.check_each([{"name": "a"}], spec, "objects")
+        self.assertIn("objects[0]", str(cm.exception))
+        self.assertIn("cells", str(cm.exception))
+
+
+class TestServiceReplies(unittest.TestCase):
+    def setUp(self):
+        self.lidar, self.printer = make_lidar()
+        self.gcode = self.printer.lookup_object("gcode")
+        # the scans themselves are not under test here
+        self.lidar._scan_moving = Recorder(result=(100, 0))
+        self.lidar._scan_dwell = Recorder(result=(10, 1.0, 0))
+        self.lidar._load_mesh = Recorder(
+            fn=lambda g, bm, profile, xs, ys, m: bm.set_mesh(("new", profile)))
+
+    def test_svc_checked_bad_reply(self):
+        self.lidar._svc = Recorder(result={"ok": True, "result": None})
+        with self.assertRaises(command_error) as cm:
+            self.lidar._svc_checked({"cmd": "x"}, (("result", dict),))
+        self.assertIn("LiDAR service: bad reply to x: result: expected dict",
+                      str(cm.exception))
+
+    def test_svc_checked_good_reply(self):
+        rep = {"ok": True, "result": {}}
+        self.lidar._svc = Recorder(result=rep)
+        self.assertIs(self.lidar._svc_checked({"cmd": "x"},
+                                              (("result", dict),)), rep)
+        self.assertEqual(self.lidar._svc.calls[0][0][0], {"cmd": "x"})
+
+    def test_bed_mesh_fallback_on_typeerror(self):
+        self.lidar._bed_mesh_cmd = Recorder(raises=TypeError("boom"))
+        run_command(self.printer, "LIDAR_BED_MESH", FALLBACK=1, ADAPTIVE=1)
+        self.assertIn("BED_MESH_CALIBRATE ADAPTIVE=1", self.gcode.scripts)
+
+    def test_bed_mesh_typeerror_without_fallback_is_command_error(self):
+        self.lidar._bed_mesh_cmd = Recorder(raises=TypeError("boom"))
+        with self.assertRaises(command_error) as cm:
+            run_command(self.printer, "LIDAR_BED_MESH")
+        self.assertIn("boom", str(cm.exception))
+
+    def test_mesh_bad_reply_is_command_error(self):
+        self.lidar._svc = Recorder(result={"ok": True, "matrix": None})
+        with self.assertRaises(command_error) as cm:
+            run_command(self.printer, "LIDAR_BED_MESH")
+        self.assertIn("bad reply", str(cm.exception))
+
+    def test_mesh_result_matrix_none_is_command_error(self):
+        rep = _mesh_reply()
+        rep["result"]["matrix"] = None
+        self.lidar._svc = Recorder(result=rep)
+        with self.assertRaises(command_error) as cm:
+            run_command(self.printer, "LIDAR_BED_MESH")
+        self.assertIn("bad reply to mesh_fast: matrix: expected list",
+                      str(cm.exception))
+        self.assertEqual(self.lidar._load_mesh.calls, [])
+
+    def test_mesh_bad_reply_fallback_probe(self):
+        rep = _mesh_reply()
+        del rep["result"]["range"]
+        self.lidar._svc = Recorder(result=rep)
+        run_command(self.printer, "LIDAR_BED_MESH", FALLBACK=1)
+        self.assertIn("BED_MESH_CALIBRATE ADAPTIVE=0", self.gcode.scripts)
+
+    def test_mesh_good_reply_loads(self):
+        self.lidar._svc = Recorder(result=_mesh_reply())
+        run_command(self.printer, "LIDAR_BED_MESH")
+        self.assertEqual(len(self.lidar._load_mesh.calls), 1)
+
+    def test_mesh_failed_result_reason(self):
+        self.lidar._svc = Recorder(result={"ok": True, "result": {
+            "ok": False, "reason": "too few frames"}})
+        with self.assertRaises(command_error) as cm:
+            run_command(self.printer, "LIDAR_BED_MESH")
+        self.assertIn("too few frames", str(cm.exception))
+
+
+def _fl_state():
+    return {"armed": True, "id": "fl1", "z": 3.0, "height": 0.2,
+            "file": "part.gcode", "filament": "PLA", "filament_name": "PLA",
+            "strips": [100.0], "y0": 50.0, "y1": 100.0, "step": 2.0,
+            "objects": [], "z_before": 3.0}
+
+
+def _fl_result(**extra):
+    res = {"ok": True, "median": 0.21, "p05": 0.19, "p95": 0.23,
+           "error": 0.01, "cells": 400, "area_mm2": 400.0, "height": 0.2,
+           "objects": [{"name": "part", "cells": 400, "median": 0.21,
+                        "coverage": 0.9, "verdict": "ok"}],
+           "clean": True, "nothing_stuck": False,
+           "tilt_um_per_100mm": [1.0, 2.0], "line_ramp": -0.9,
+           "line_ramp_fitted": False,
+           "drift": {"plane": [0.001, 0.0, 0.0], "bare_cells": 300,
+                     "bare_rms": 0.01, "surface": "plane", "bowl": 0.0}}
+    res.update(extra)
+    return res
+
+
+class TestFirstLayerAfter(unittest.TestCase):
+    def setUp(self):
+        self.lidar, self.printer = make_lidar()
+        self.gcode = self.printer.lookup_object("gcode")
+        self.printer.lookup_object("print_stats").state = "printing"
+        heater = self.printer.lookup_object("toolhead").extruder.heater
+        heater.temp, heater.target = 215.0, 215.0
+        self.lidar.fl = _fl_state()
+
+        def scans(g, phase):
+            self.lidar.fl["z_" + phase] = 3.0
+        self.lidar._fl_scans = Recorder(fn=scans)
+
+    def _after(self):
+        return self.lidar._fl_after(gcmd(self.printer, "FIRST_LAYER_SCAN",
+                                         PHASE="after", TIP=0, PRIME=0))
+
+    def _paused(self):
+        return any("PAUSE" in s.split() for s in self.gcode.scripts)
+
+    def test_fl_after_partial_reply_never_raises(self):
+        self.lidar._svc = Recorder(result={"ok": True})
+        self.assertIsNone(self._after())
+        self.assertTrue(any("first-layer check skipped" in r
+                            for r in self.gcode.responses),
+                        self.gcode.responses)
+        self.assertFalse(self._paused())
+        self.assertIn("RESTORE_GCODE_STATE NAME=_fl_after MOVE=1"
+                      " MOVE_SPEED=10", self.gcode.scripts)
+        self.assertIsNone(self.lidar.fl)
+
+    def test_fl_after_result_missing_drift_plane(self):
+        res = _fl_result()
+        res["drift"] = {"bare_rms": 0.01}
+        self.lidar._svc = Recorder(result={"ok": True, "result": res})
+        self.assertIsNone(self._after())
+        msgs = [r for r in self.gcode.responses
+                if "first-layer check skipped" in r]
+        self.assertTrue(msgs, self.gcode.responses)
+        self.assertIn("drift.plane", msgs[0])
+        self.assertFalse(self._paused())
+
+    def test_fl_after_result_bare_rms_none(self):
+        res = _fl_result()
+        res["drift"]["bare_rms"] = None
+        self.lidar._svc = Recorder(result={"ok": True, "result": res})
+        self.assertIsNone(self._after())
+        self.assertTrue(any("first-layer check skipped" in r
+                            and "drift.bare_rms" in r
+                            for r in self.gcode.responses),
+                        self.gcode.responses)
+
+    def test_fl_after_unexpected_error_never_raises(self):
+        self.lidar._fl_scans = Recorder(raises=KeyError("strips"))
+        self.assertIsNone(self._after())
+        self.assertTrue(any("first-layer check skipped" in r
+                            for r in self.gcode.responses))
+
+    def test_fl_after_good_result(self):
+        self.lidar._svc = Recorder(result={"ok": True,
+                                           "result": _fl_result()})
+        res = self._after()
+        self.assertEqual(res["median"], 0.21)
+        self.assertFalse(any("skipped" in r for r in self.gcode.responses),
+                         self.gcode.responses)
+
+
+class TestLaserOffAfterFailedEnd(unittest.TestCase):
+    """The service switches the laser off at "end": when that request fails
+    the plugin switches it off at the driver itself (L2)."""
+
+    def setUp(self):
+        self.lidar, self.printer = make_lidar()
+        self.printer.add_object("mcu", object())
+        self.lidar._toolhead_trapq = lambda: None
+        self.lidar._job_exposure = lambda: None
+
+        def svc(req, timeout=30.0):
+            if req.get("cmd") == "begin":
+                raise command_error("begin failed")
+            if req.get("cmd") == "end":
+                raise command_error("end failed")
+            return {"ok": True}
+        self.lidar._svc = Recorder(fn=svc)
+
+    def _laser_off(self):
+        return [c for c in self.lidar._laser.calls if c[0] == (False,)]
+
+    def test_scan_dwell_end_failure_switches_laser_off(self):
+        with self.assertRaises(command_error) as cm:
+            self.lidar._scan_dwell("s", 100.0, 50.0, 60.0, 1.0, 3.0)
+        # the original error, not the one of "end"
+        self.assertIn("begin failed", str(cm.exception))
+        self.assertTrue(self._laser_off())
+
+    def test_scan_moving_end_failure_switches_laser_off(self):
+        with self.assertRaises(command_error) as cm:
+            self.lidar._scan_moving("s", [100.0, 120.0], 50.0, 60.0, 3.0,
+                                    50.0)
+        self.assertIn("begin failed", str(cm.exception))
+        self.assertTrue(self._laser_off())
+
+    def test_scan_dwell_end_ok_laser_left_to_service(self):
+        self.lidar._svc = Recorder(fn=lambda req, timeout=30.0: (
+            (_ for _ in ()).throw(command_error("begin failed"))
+            if req.get("cmd") == "begin" else {"ok": True}))
+        with self.assertRaises(command_error):
+            self.lidar._scan_dwell("s", 100.0, 50.0, 60.0, 1.0, 3.0)
+        self.assertFalse(self._laser_off())
+
+    def test_laser_off_failure_keeps_original_error(self):
+        self.lidar._laser = Recorder(raises=OSError("driver gone"))
+        with self.assertRaises(command_error) as cm:
+            self.lidar._scan_dwell("s", 100.0, 50.0, 60.0, 1.0, 3.0)
+        self.assertIn("begin failed", str(cm.exception))
+
+
+if __name__ == "__main__":
+    unittest.main()

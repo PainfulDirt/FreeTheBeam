@@ -48,8 +48,9 @@ sed "s/KLIPPER_USER/$U/" "$R/host/lidar-direct.service" \
 if [ "$2" = "--helper" ]; then
     mkdir -p "$D/opt/freethebeam/helper" "$D/var/lib/lidar-helper"
     chown -R "$U" "$D/var/lib/lidar-helper"
-    cp "$R/klipper/lidar.py" "$R"/helper/lidar_*.py \
-        "$D/opt/freethebeam/helper/"
+    # lidar.py (the shared analysis) imports lidar_checks.py
+    cp "$R/klipper/lidar.py" "$R/klipper/lidar_checks.py" \
+        "$R"/helper/lidar_*.py "$D/opt/freethebeam/helper/"
     # the camera calibrations' photo analysis (numpy + PIL, helper only)
     python3 -c "import numpy, PIL" 2> /dev/null || echo "install.sh: the" \
         "camera calibrations need numpy and PIL on this host:" \
