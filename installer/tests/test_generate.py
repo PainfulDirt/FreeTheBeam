@@ -272,6 +272,27 @@ class Hooks(unittest.TestCase):
         self.assertNotIn("_LIDAR_PURGE]", text)
         self.assertNotIn("variable_line_purge", text)
 
+    def test_hooks_users_lidar_purge_without_a_purge(self):
+        # a manual install's copy of lidar.example.cfg's _LIDAR_PURGE (its
+        # variable_line_purge "", or none): our _SAF_LINE_PURGE calls it,
+        # so without the variable no purge would run with Purge_Check off
+        for own, var, want in (
+                ("", 'variable_line_purge: ""\n', '"_LINE_PURGE"'),
+                ("", "variable_line_purge: ''\n", '"_LINE_PURGE"'),
+                ("", "", '"_LINE_PURGE"'),
+                ("[gcode_macro LINE_PURGE]\ngcode:\n  G1 X10 E5\n\n",
+                 'variable_line_purge: ""\n', '"LINE_PURGE"')):
+            with self.subTest(own=own, var=var):
+                env, a = machine("k1", {
+                    "usr/data/printer_data/config/client.cfg":
+                        "[gcode_macro PAUSE]\ngcode:\n\n" + own +
+                        "[gcode_macro _LIDAR_PURGE]\n" + var +
+                        "gcode:\n  {% if line_purge %}{line_purge}"
+                        "{% endif %}\n"})
+                text = generate.hooks_cfg(env)[0]
+                purge = "[gcode_macro _LIDAR_PURGE]\nvariable_line_purge: "
+                self.assertIn(purge + want + "\n", text)
+
     def test_hooks_on_a_host_are_manual(self):
         env, a = machine("pi")
         text, manual = generate.hooks_cfg(env)

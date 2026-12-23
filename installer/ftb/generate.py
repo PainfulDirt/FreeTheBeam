@@ -7,6 +7,7 @@ one. Sections the user's own config already has are never generated again
 (their macros win); only files outside freethebeam/ count as the user's.
 No date or time in any of them: the same machine and answers give the same
 text (install.json keeps the date)."""
+import ast
 import hashlib
 import os
 import re
@@ -306,12 +307,29 @@ def copied_mesh_sha(text):
     return m.group(1) if m else None
 
 
+def _users_line_purge(env):
+    """The purge the user's own _LIDAR_PURGE runs (its
+    variable_line_purge, as Klipper reads it), "" when it names none or
+    there is no such macro."""
+    cfg = detect.user_config(env)
+    raw = cfg.get("gcode_macro _LIDAR_PURGE", "variable_line_purge") \
+        if cfg is not None else None
+    if raw is None:
+        return ""
+    try:
+        v = ast.literal_eval(raw.strip())
+    except (ValueError, SyntaxError):
+        v = raw
+    return v.strip() if isinstance(v, str) else v
+
+
 def _line_purge(env):
     """hooks.cfg's _LIDAR_PURGE variable: the purge Simple AF would run
     without our _SAF_LINE_PURGE (a user's LINE_PURGE, "the old way", else
-    its _LINE_PURGE). [] when the user has a _LIDAR_PURGE of their own:
-    their variable_line_purge stays."""
-    if user_files(env, "gcode_macro _LIDAR_PURGE"):
+    its _LINE_PURGE). [] when the user's own _LIDAR_PURGE names a purge:
+    their variable_line_purge stays (one that names none, like
+    lidar.example.cfg's "", would leave the print without a purge)."""
+    if _users_line_purge(env):
         return []
     if user_files(env, "gcode_macro LINE_PURGE"):
         return ["# with Purge_Check off: your LINE_PURGE (Simple AF ran it in"

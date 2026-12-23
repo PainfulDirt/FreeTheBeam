@@ -1,9 +1,11 @@
 """installer/ftb/ask.py: the questions, interactive or from defaults and an
 answers file, and the answer set collect() builds from the machine."""
+import ipaddress
 import os
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, ".."))
@@ -168,6 +170,27 @@ class TestCollect(unittest.TestCase):
     def test_collect_k1_remote_helper_needs_ip(self):
         with self.assertRaises(ask.AskError):
             self.k1(helper="remote")
+
+    def test_ip_written_out_as_it_is_compared(self):
+        # the bridge and the service compare the peer's address as text:
+        # "192.168.001.40" never equals "192.168.1.40". Python before 3.8.12
+        # takes leading zeros: such an IPv4Address is mocked in here
+        class Lenient(ipaddress.IPv4Address):
+            def __init__(self, address):
+                if isinstance(address, str):
+                    address = ".".join(str(int(p)) if p.isdigit() else p
+                                       for p in address.split("."))
+                super().__init__(address)
+        for patch in (False, True):
+            with self.subTest(lenient=patch), mock.patch.object(
+                    ask.ipaddress, "IPv4Address",
+                    Lenient if patch else ipaddress.IPv4Address):
+                self.assertTrue(ask.is_ip("192.168.1.40"))
+                self.assertTrue(ask.is_ip("10.0.0.2"))
+                self.assertFalse(ask.is_ip("192.168.001.40"))
+                self.assertFalse(ask.is_ip("010.0.0.2"))
+                self.assertFalse(ask.is_ip(" 10.0.0.2"))
+                self.assertFalse(ask.is_ip("10.0.0.2\n"))
 
     def test_collect_k1_remote_helper_name_refused(self):
         # the K1's bridge lets in only the helper's address (the peer's

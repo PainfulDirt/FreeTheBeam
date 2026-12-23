@@ -285,7 +285,7 @@ printers, add the lines to your own print macros; the
 With `Purge_Check` off, the purge hook runs the purge Simple AF would run
 without it: your `LINE_PURGE` if you have one, else its `_LINE_PURGE`
 (`_LIDAR_PURGE`'s `variable_line_purge` in `hooks.cfg`). A `_LIDAR_PURGE`
-of your own keeps its own `variable_line_purge`.
+of your own whose `variable_line_purge` names a purge keeps it.
 
 ### First calibrations
 

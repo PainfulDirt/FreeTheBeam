@@ -153,14 +153,15 @@ class Asker:
 def is_ip(v):
     """v is an IPv4 address, written out (192.168.1.40). Not a host name:
     the helper service and the K1's bridge let in a peer by its address,
-    which a name never equals; not IPv6: both listen on IPv4 only."""
+    which a name never equals; not IPv6: both listen on IPv4 only. They
+    compare it as text, so it must be written as the peer's is (no leading
+    zeros: Python before 3.8.12 takes them)."""
     if not isinstance(v, str):
         return False
     try:
-        ipaddress.IPv4Address(v)
+        return str(ipaddress.IPv4Address(v)) == v
     except ValueError:
         return False
-    return True
 
 
 IP_TEXT = ("the IP address, e.g. 192.168.1.40 (a host name never connects:"
