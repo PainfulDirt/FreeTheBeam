@@ -131,6 +131,28 @@ positions; nothing in it is worth copying (`LIDAR_PA_CALIBRATE` measures
 each line's bulge after slowing down and thinning after speeding up
 instead).
 
+### Creality's camera PA test (1.3.5.19)
+
+In 1.3.5.19 the PA calibration uses the LiDAR's camera, not its point
+cloud (master-server `AppFuncModule.c`, `/usr/bin/yolo_attention`; traced
+2026-12-23). The test print is a zig-zag of diagonal 12.5 mm segments at
+180 mm/s (acceleration 12000 mm/s²), the PA changing per segment: 20 values
+0.020-0.096 in steps of 0.004, five per column (steps of 0.016) and four
+columns offset by 0.004. master-server sets the exposure to 9000, switches
+the fill light on and takes five 1600x1200 JPEGs over it
+(`create_ir_image` type 2, resolution 3). Each goes through
+`yolo_attention`, a YOLOv5n network on ncnn (`/usr/lib/yolov5/best_ll`)
+whose boxes carry an extra score per segment. Boxes less than 150 px from
+the left edge are dropped, and of two boxes less than 70 px apart the
+weaker one. With `--result=1` on the fifth picture it takes the picture
+with the highest mean score, fits a Gaussian of fixed width (sigma = 5
+segments, a log-linear least-squares fit) to that picture's scores in order
+along the line, and prints the peak as "End Position = <PA>". master-server
+takes that number as the pressure advance, or fails if it is negative. So
+the network judges what "good" looks like from training data; there is no
+measured quantity to copy. `LIDAR_PA_CALIBRATE METHOD=IR` measures line
+widths at the speed changes instead.
+
 `create_ir_image` (`type` + `resolution`, both ints) + `get_an_ir_image`
 (`file_path`, `file_size`): pictures from the LiDAR's camera through the
 middleware. **Never type 0** (see the box at the top). Type 1 = raw 8-bit,
