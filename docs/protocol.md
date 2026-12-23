@@ -199,6 +199,17 @@ mode is normal") until 0x06 sets point cloud mode 1, which resets the level
 to 0; a centre window of 800 columns then gives 5.9 instead of 5.0 frames/s
 in stream mode 0 (fewer points to process and send).
 
+**Lens distortion is never corrected** (firmware: the undistortion routine
+has no caller; each point is the column's ray x = (col - cx) / f cut with the
+laser plane). With the development module's own calibration (0x1E: k1
+-0.114, k2 0.372, k3 -0.423) that puts X along the line short by 0.02 mm at
++-5 mm from the line's middle, 0.11 mm at +-10 and 0.20 mm at +-15 (a 20 mm
+distance reads 19.78 mm), whatever the plane; Z is off by a bow of 9 um at
+the usual 25.6 mm and 25 um at 27 mm, if the stored plane is the physical
+one. Not measured directly yet (it needs a printed ruler scanned at two
+positions along the line); a host-side correction is possible (undistort
+x = X / Z with the 0x1E k's, keep Z) but not implemented.
+
 **Where the time goes** (firmware: `cmd_get_point_cloud`, `point_cloud_get`):
 in stream mode 0 the 0x04 request arms one capture; the module waits for the
 next sensor frame, finds the line (~65-70 ms), and only then sends the whole
