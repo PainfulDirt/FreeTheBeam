@@ -110,7 +110,25 @@ The print pauses (result 1) when a raised row's mean is above 1.8 mm, two
 rows are raised, raised rows are more than 10 % of the rows, or missing rows
 more than 50 %. So it passes anything but a mostly empty plate, and it does
 catch blobs and lifted plastic: FreeTheBeam's check reports the latter as
-`raised` ([first-layer.md](first-layer.md)).
+`raised` ([first-layer.md](first-layer.md)). The 1.3.2.1 firmware's Python
+version (`First_Layer_Detect_New` in `ai_app_laser.so`) has the same
+constants (0.055 mm, 0.05 / 0.4 mm, +-1 / +-0.3 mm, 1.8 mm, 10 / 50 / 50 %).
+
+### Creality's LiDAR PA test (1.3.2.1)
+
+`get_flow_detection_new` (a stub in 1.3.5.19, where PA comes from the
+camera) ran `flow_detection_new_version_4node` in `ai_app_laser.so`
+(Cython, traced 2026-12-23). It doesn't measure the lines: per scan row it
+fits the bare plate's profile with a straight line, keeps printed points
+more than 60 um above it, cuts them into four windows along the line (one
+zig-zag each; 8 rows x 4 = 32 PA values, 0.020 + 0.008 per row + 0.002 per
+zig-zag), scales each cloud to [0, 1] per axis and compares it, point by
+point after stretching or cutting to the same count, with two point clouds
+of a reference print stored in the binary: first the row closest to the
+reference row, then in it the zig-zag closest to the reference zig-zag. The
+PA of that zig-zag is the answer. Tied to fixed scan rows and line
+positions; nothing in it is worth copying (`LIDAR_PA_CALIBRATE` measures
+the bulge and the gap at each deceleration instead).
 
 `create_ir_image` (`type` + `resolution`, both ints) + `get_an_ir_image`
 (`file_path`, `file_size`): pictures from the LiDAR's camera through the
