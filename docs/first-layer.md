@@ -115,7 +115,8 @@ one.
 2. `klipper/filament_store.py` linked next to `lidar.py`, and from
    `klipper/lidar.example.cfg`: `[filament_store]`, the switches
    `First_Layer_Check` / `First_Layer_Learn` / `First_Layer_Action` and the
-   hooks `_LIDAR_PRINT_START`, `FILAMENT_APPLY`, `_LIDAR_PRINT_SCAN`,
+   hooks `_LIDAR_PRINT_START`, `_LIDAR_PREFLIGHT` (optional: the check
+   is skipped after a failed pre-flight), `FILAMENT_APPLY`, `_LIDAR_PRINT_SCAN`,
    `_FIRST_LAYER_AFTER`, `_LIDAR_PRINT_END`, `_LIDAR_PRINT_CANCEL`. Where
    each one goes is in the comments there and in
    [install-k1max.md](install-k1max.md).

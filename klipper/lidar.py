@@ -207,6 +207,8 @@ NAN = float("nan")
 BIN = 0.05
 BIN_MIN = -14.5
 NBINS = 580
+# level 0 points of a fully seen laser line (as lidar_service.FULL_LINE)
+FULL_LINE = 1520
 
 # per-filament data keys (as filament_store.py's): "<name>|<nozzle %.1f>"; a key
 # saved before the nozzle was part of it has no "|<nozzle>" and is the 0.4
@@ -2436,6 +2438,18 @@ class Lidar:
         self.last_result = {}
         # first-layer check of the running print (FIRST_LAYER_SCAN)
         self.fl = None
+        # LIDAR_PREFLIGHT: the last result ({"ok", "reason", "time",
+        # "temp", "coverage"}, time = reactor time) and the job it was run
+        # for (START_PRINT's parameters)
+        self.preflight = None
+        self.job_ctx = {}
+        self.job_ctx_time = None
+        # LIDAR_PLATE_CHECK: None until it runs
+        self.plate_clear = None
+        # optional notification macro (_notify): called as
+        # <macro> MSG="..." LEVEL=info|warn|error when it exists; empty: off
+        self.notify_macro = (config.get("notify_macro", "_NOTIFY")
+                             or "").strip()
         for cmd in ("LIDAR_STATUS", "LIDAR_SCAN", "LIDAR_PA_ANALYZE",
                     "LIDAR_PA_CALIBRATE", "LIDAR_PA_CREALITY",
                     "LIDAR_OFFSET_CALIBRATE", "LIDAR_TIMING",
@@ -2445,7 +2459,7 @@ class Lidar:
                     "LIDAR_SETUP_CHECK", "LIDAR_STREAM_MODE",
                     "LIDAR_PA_FLOW_CALIBRATE", "LIDAR_PA_FLOW_STEP",
                     "LIDAR_FLOW_SAVE", "LIDAR_PA_SAVE", "LIDAR_PLATE",
-                    "FIRST_LAYER_BIAS"):
+                    "FIRST_LAYER_BIAS", "LIDAR_PREFLIGHT"):
             fn = self._keyed(cmd, getattr(self, "cmd_" + cmd))
             if cmd in self.TEMP_LOGGED:
                 fn = self._temp_logged(cmd, fn)
@@ -2453,8 +2467,15 @@ class Lidar:
                 cmd, fn, desc=getattr(self, "desc_" + cmd))
 
     def get_status(self, eventtime):
+        pf = self._preflight_current(eventtime)
         return {"last_result": self.last_result,
-                "first_layer_armed": bool(self.fl and self.fl.get("armed"))}
+                "first_layer_armed": bool(self.fl and self.fl.get("armed")),
+                # None: not run in the last PREFLIGHT_MAX_AGE s (never
+                # blocks anything); the macros test preflight_ok != False
+                "preflight_ok": None if pf is None else bool(pf["ok"]),
+                "preflight_reason": "" if pf is None or pf["ok"]
+                else str(pf.get("reason") or ""),
+                "plate_clear": self.plate_clear}
 
     OFFSET_VARS = (("x_offset", "lidar_x_offset"),
                    ("y_offset", "lidar_y_offset"),
@@ -2980,6 +3001,257 @@ class Lidar:
                 if err is None and t0 is not None and t1 is not None:
                     gcmd.respond_info("LiDAR module %.1f -> %.1f C" % (t0, t1))
         return run
+
+    # ------------------------------------------------ pre-flight, job, notify
+    # a result counts for 3 h: an older one belongs to an earlier print
+    PREFLIGHT_MAX_AGE = 3 * 3600      # s
+    PREFLIGHT_COVERAGE = 0.8          # of FULL_LINE, at the job's exposure
+    PREFLIGHT_TEMP = (5.0, 80.0)      # module temperature, C
+    NOTIFY_LEVELS = ("info", "warn", "error")
+    TREND_PAGE_TIMEOUT = 10.0
+
+    def _preflight_current(self, now=None):
+        """The pre-flight result if it is younger than PREFLIGHT_MAX_AGE,
+        else None."""
+        pf = self.preflight
+        if not pf:
+            return None
+        if now is None:
+            now = self.reactor.monotonic()
+        if now - pf.get("time", 0.0) >= self.PREFLIGHT_MAX_AGE:
+            return None
+        return pf
+
+    def _preflight_blocked(self):
+        """True only for a failed pre-flight younger than 3 h: a never-run
+        or stale one blocks nothing."""
+        pf = self._preflight_current()
+        return pf is not None and pf.get("ok") is False
+
+    @staticmethod
+    def _job_param(gcmd, name, parser=None):
+        """A START_PRINT parameter: stripped of quotes, None when missing,
+        empty or unparsable (never raises)."""
+        try:
+            v = gcmd.get(name, None)
+        except Exception:
+            return None
+        if v is None:
+            return None
+        v = str(v).strip().strip('"').strip("'").strip()
+        if not v:
+            return None
+        if parser is None:
+            return v
+        try:
+            v = parser(v)
+        except (TypeError, ValueError):
+            return None
+        if isinstance(v, float) and not math.isfinite(v):
+            return None
+        return v
+
+    def _job_ctx_from(self, gcmd):
+        p = self._job_param
+        return {"height": p(gcmd, "FIRST_LAYER_HEIGHT", float),
+                "filament_name": p(gcmd, "FILAMENT_NAME"),
+                "filament_type": p(gcmd, "FILAMENT_TYPE"),
+                "plate": p(gcmd, "PLATE"),
+                "nozzle": p(gcmd, "NOZZLE", float)}
+
+    def _job(self):
+        """The current job's context (LIDAR_PREFLIGHT's), {} when none was
+        stored in the last PREFLIGHT_MAX_AGE s (an older one belongs to an
+        earlier print)."""
+        t = self.job_ctx_time
+        if not self.job_ctx or t is None or \
+                self.reactor.monotonic() - t >= self.PREFLIGHT_MAX_AGE:
+            return {}
+        return self.job_ctx
+
+    def _job_plate(self):
+        """The plate key: the job's PLATE, else the saved lidar_plate
+        (LIDAR_PLATE), else "unknown"."""
+        plate = self._job().get("plate")
+        if plate:
+            return str(plate)
+        try:
+            plate = self._saved().get("lidar_plate")
+        except Exception:
+            plate = None
+        return str(plate) if plate else "unknown"
+
+    def _notify(self, msg, level="info"):
+        """<notify_macro> MSG= LEVEL= (your own macro, e.g. one that sends
+        a phone notification; [lidar] notify_macro, default _NOTIFY), only
+        when that macro exists; never raises."""
+        macro = self.notify_macro
+        try:
+            if not macro or self.printer.lookup_object(
+                    "gcode_macro " + macro, None) is None:
+                return
+            if level not in self.NOTIFY_LEVELS:
+                level = "info"
+            msg = " ".join(str(msg).replace('"', "'").split())
+            self.gcode.run_script_from_command(
+                '%s MSG="%s" LEVEL=%s' % (macro, msg, level))
+        except Exception:
+            logging.exception("LiDAR: %s failed", macro)
+
+    def _trend_log(self, kind, rec):
+        """One record for the trend page (service trend_log); never
+        raises, nothing without a service."""
+        if not self.service:
+            return
+        try:
+            self._svc({"cmd": "trend_log", "kind": kind, "rec": rec}, 5.0)
+        except Exception as e:
+            logging.warning("LiDAR: trend_log %s failed: %s", kind, e)
+
+    desc_LIDAR_PREFLIGHT = (
+        "LiDAR check before a print (service, module temperature, homed:"
+        " self test and coverage at scan height); never fails: sets"
+        " lidar.preflight_ok (False: the macros skip the print's LiDAR"
+        " steps, the mesh uses the probe)")
+
+    def cmd_LIDAR_PREFLIGHT(self, gcmd):
+        # never raises (START_PRINT goes on, the macros read the status)
+        try:
+            self.job_ctx = self._job_ctx_from(gcmd)
+        except Exception:
+            logging.exception("LIDAR_PREFLIGHT: job parameters")
+            self.job_ctx = {}
+        self.job_ctx_time = self.reactor.monotonic()
+        res = {"temp": None, "coverage": None, "skipped": None}
+        try:
+            reason = self._preflight_run(gcmd, res)
+        except Exception as e:
+            logging.exception("LIDAR_PREFLIGHT")
+            reason = "error: %s" % (e,)
+        ok = reason is None
+        self.preflight = {"ok": ok, "reason": "" if ok else reason,
+                          "time": self.reactor.monotonic(),
+                          "temp": res["temp"], "coverage": res["coverage"]}
+        try:
+            if ok:
+                msg = "LiDAR pre-flight: OK (module %s, coverage %s)%s" % (
+                    "n/a" if res["temp"] is None
+                    else "%.1fC" % (res["temp"],),
+                    "n/a" if res["coverage"] is None
+                    else "%.2f" % (res["coverage"],),
+                    "" if not res["skipped"]
+                    else "; at scan height skipped: %s" % (res["skipped"],))
+            else:
+                msg = ("LiDAR pre-flight FAILED: %s - the print's LiDAR"
+                       " steps are skipped, the mesh uses the probe"
+                       % (reason,))
+            gcmd.respond_info(msg)
+        except Exception:
+            logging.exception("LIDAR_PREFLIGHT: console")
+        if not ok:
+            self._notify("LiDAR pre-flight FAILED: %s" % (reason,), "warn")
+        rec = {"date": time.strftime("%Y-%m-%d %H:%M:%S"), "ok": ok,
+               "reason": "" if ok else reason, "temp": res["temp"],
+               "coverage": None if res["coverage"] is None
+               else round(res["coverage"], 3), "skipped": res["skipped"]}
+        try:
+            rec.update(plate=self._job_plate(), job=dict(self._job()))
+        except Exception:
+            logging.exception("LIDAR_PREFLIGHT: trend record")
+        self._trend_log("preflight", rec)
+        if self.service and not self.svc_local:
+            # the trend page is made by a helper computer's service only
+            # (numpy; not with service_local)
+            try:
+                self._svc({"cmd": "trend_page"}, self.TREND_PAGE_TIMEOUT)
+            except Exception as e:
+                logging.info("LiDAR: trend_page: %s", e)
+
+    def _preflight_run(self, gcmd, res):
+        """The checks in order; the first failure's reason, None when all
+        passed. Fills res["temp"], res["coverage"], res["skipped"]."""
+        err = self.printer.command_error
+        if self.service:
+            try:
+                self._svc({"cmd": "ping"}, 3.0)
+            except err as e:
+                return "service: %s" % (e,)
+        try:
+            info = self._driver_msg({"control": "get_module_info"}, 5.0)
+        except err as e:
+            return "module: %s" % (e,)
+        if not isinstance(info, dict) or info.get("code") != 0:
+            return "module: info code %s" % (
+                info.get("code") if isinstance(info, dict) else None,)
+        temp = info.get("temp", info.get("temperature"))
+        if isinstance(temp, bool) or not isinstance(temp, (int, float)):
+            return "module temperature unknown (%r)" % (temp,)
+        res["temp"] = float(temp)
+        lo, hi = self.PREFLIGHT_TEMP
+        if not lo <= temp <= hi:
+            return "module temperature %.1fC outside %.0f-%.0fC" % (
+                temp, lo, hi)
+        toolhead = self.printer.lookup_object("toolhead")
+        st = toolhead.get_status(self.reactor.monotonic())
+        if "xyz" not in st.get("homed_axes", ""):
+            return None
+        return self._preflight_at_height(gcmd, res)
+
+    def _preflight_at_height(self, gcmd, res):
+        """Homed: the laser over the zero reference (without one: the
+        centre of the laser's area) at scan_z, self test, coverage at the
+        job's exposure."""
+        err = self.printer.command_error
+        toolhead = self.printer.lookup_object("toolhead")
+        bm = self.printer.lookup_object("bed_mesh", None)
+        ref = getattr(getattr(bm, "bmc", None), "zero_ref_pos", None)
+        z = self.scan_z
+        xo, yo = self._xo(z), self._yo(z)
+        pos = toolhead.get_position()
+        try:
+            if not ref:
+                ref = self._area_centre(gcmd, z)
+            # laser coordinates with the nozzle at z (_check_reach)
+            self._check_reach(gcmd, [(pos[0] + xo, pos[1] + yo,
+                                      ref[0], ref[1])], z)
+        except err as e:
+            # a refused move is skipped: not a fault of the LiDAR
+            res["skipped"] = str(e)
+            return None
+        xy = "G0 X%.3f Y%.3f F%.0f" % (ref[0] - xo, ref[1] - yo,
+                                        self.speed * 60.0)
+        zm = "G0 Z%.3f F600" % (z,)
+        self.gcode.run_script_from_command(
+            "SAVE_GCODE_STATE NAME=_lidar_preflight")
+        try:
+            # up first, down last: never low across the plate
+            self.gcode.run_script_from_command(
+                "G90\n%s\n%s" % ((zm, xy) if pos[2] < z else (xy, zm)))
+            toolhead.wait_moves()
+            try:
+                t = self._driver_msg({"control": "self_test"}, 15.0)
+            except err as e:
+                return "self test: %s" % (e,)
+            code = t.get("self_test") if isinstance(t, dict) else None
+            if code != 0:
+                return "self test code %s" % (code,)
+            if not self.service:
+                return None        # the exposure is measured by the service
+            try:
+                ae = self._job_exposure()
+            except err as e:
+                return "coverage: %s" % (e,)
+            pts = (ae or {}).get("points")
+            if isinstance(pts, bool) or not isinstance(pts, (int, float)):
+                return "coverage unknown (points %r)" % (pts,)
+            res["coverage"] = float(pts) / FULL_LINE
+            if res["coverage"] < self.PREFLIGHT_COVERAGE:
+                return "coverage %.2f below %.2f of the line" % (
+                    res["coverage"], self.PREFLIGHT_COVERAGE)
+            return None
+        finally:
+            self.gcode.run_script_from_command(
+                "RESTORE_GCODE_STATE NAME=_lidar_preflight")
 
     desc_LIDAR_STATUS = ("Check that the LiDAR answers (firmware, module"
                          " temperature); SELFTEST=1 laser/light brightness"

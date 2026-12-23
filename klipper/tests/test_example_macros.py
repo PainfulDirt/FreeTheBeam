@@ -94,6 +94,45 @@ class SwitchesWithoutPins(unittest.TestCase):
                      params={"PRINT_MIN": "90.5,80"})
         self.assertNotIn("PRINT_MIN", out[-1])
 
+    def test_preflight_runs_with_a_lidar_switch_on(self):
+        sw = {"gcode_macro _LIDAR_SWITCHES": {"map": {
+            "LiDAR_Mesh": "sw_lidar_mesh",
+            "First_Layer_Check": "sw_first_layer_check",
+            "First_Layer_Learn": "sw_first_layer_learn"}}}
+        ctx = dict(switches=["LiDAR_Mesh", "First_Layer_Check",
+                             "First_Layer_Learn"], status=sw,
+                   rawparams='PLATE="Cool Plate" NOZZLE=0.4')
+        self.assertEqual(render("gcode_macro _LIDAR_PREFLIGHT", {}, **ctx),
+                         [])
+        out = render("gcode_macro _LIDAR_PREFLIGHT",
+                     {"sw_first_layer_learn": 1}, **ctx)
+        self.assertEqual(out, ['LIDAR_PREFLIGHT PLATE="Cool Plate"'
+                               ' NOZZLE=0.4'])
+        out = render("gcode_macro _LIDAR_PREFLIGHT", {},
+                     pins={"LiDAR_Mesh": 1.0}, **ctx)
+        self.assertEqual(len(out), 1)
+
+    def test_failed_preflight_skips_the_lidar_steps(self):
+        st = {"lidar": {"preflight_ok": False, "first_layer_armed": False}}
+        out = render("gcode_macro _LIDAR_START_PRINT_MESH",
+                     {"sw_lidar_mesh": 1}, status=st)
+        self.assertEqual(out[-1], "BED_MESH_CALIBRATE ADAPTIVE=1")
+        self.assertIn("pre-flight failed", out[0])
+        self.assertEqual(render("gcode_macro _LIDAR_PRINT_SCAN",
+                                {"sw_first_layer_check": 1}, x=0, y0=0,
+                                y1=0, status=st), [])
+        # not run (None) or passed: the LiDAR steps run
+        for ok in (None, True):
+            st = {"lidar": {"preflight_ok": ok, "first_layer_armed": False}}
+            out = render("gcode_macro _LIDAR_START_PRINT_MESH",
+                         {"sw_lidar_mesh": 1}, status=st)
+            self.assertEqual(out, ["LIDAR_BED_MESH LEVEL=3 ADAPTIVE=1"
+                                   " FALLBACK=1"], ok)
+            out = render("gcode_macro _LIDAR_PRINT_SCAN",
+                         {"sw_first_layer_check": 1}, x=0, y0=0, y1=0,
+                         status=st)
+            self.assertTrue(out[-1].startswith("FIRST_LAYER_SCAN"), ok)
+
     def test_action_switch_is_restored(self):
         c = configparser.RawConfigParser(strict=False)
         c.read(CFG)

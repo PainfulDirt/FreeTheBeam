@@ -1,6 +1,6 @@
-"""LiDAR service (helper/lidar_service.py): bounded SKEW_SCAN memory (L3)
-and the flow-band files tied to their calibration job (L12). Ported from
-the development K1 Max's tests (2026-12-21). Run from the repo root:
+"""LiDAR service (helper/lidar_service.py): bounded SKEW_SCAN memory (L3),
+the flow-band files tied to their calibration job (L12), trend_log. Ported
+from the development K1 Max's tests (2026-12-21). Run from the repo root:
 
     python3 -m unittest discover -s helper/tests -p 'test_lidar_service.py'
 """
@@ -245,6 +245,72 @@ class TestScanDwellJob(unittest.TestCase):
                 self.assertNotIn("job", begin)
             else:
                 self.assertEqual(begin["job"], job)
+
+
+class TestTrendLogService(unittest.TestCase):
+    """trend_log: one JSON line per record in trend/<kind>.jsonl (the
+    records of LIDAR_PREFLIGHT and the print checks)."""
+
+    def setUp(self):
+        self.dir = tempfile.mkdtemp(prefix="lidar_trend_test_")
+        self.addCleanup(shutil.rmtree, self.dir, True)
+
+        class Mw:
+            def call(self, msg, timeout=15.0):
+                return {}
+        self.svc = Service(mw=Mw(), data_dir=self.dir)
+
+    def _path(self, kind):
+        return os.path.join(self.dir, "trend", kind + ".jsonl")
+
+    def test_trend_log_whitelist(self):
+        res = self.svc.handle({"cmd": "trend_log", "kind": "../x",
+                               "rec": {"a": 1}})
+        self.assertFalse(res["ok"])
+        self.assertFalse(os.path.exists(os.path.join(self.dir, "x.jsonl")))
+        res = self.svc.handle({"cmd": "trend_log", "kind": "soak",
+                               "rec": {"a": 1}})
+        self.assertTrue(res["ok"])
+        with open(self._path("soak")) as f:
+            lines = f.read().splitlines()
+        self.assertEqual(len(lines), 1)
+        self.assertEqual(json.loads(lines[0])["a"], 1)
+
+    def test_trend_log_kinds(self):
+        for k in ("preflight", "soak", "plate", "purge", "layer", "vars"):
+            self.assertTrue(self.svc.handle({"cmd": "trend_log", "kind": k,
+                                             "rec": {}})["ok"], k)
+
+    def test_trend_log_record_too_big(self):
+        res = self.svc.handle({"cmd": "trend_log", "kind": "soak",
+                               "rec": {"a": "x" * 17000}})
+        self.assertFalse(res["ok"])
+        self.assertFalse(os.path.exists(self._path("soak")))
+
+    def test_trend_log_record_not_a_dict(self):
+        res = self.svc.handle({"cmd": "trend_log", "kind": "soak",
+                               "rec": [1, 2]})
+        self.assertFalse(res["ok"])
+
+    def test_trend_log_file_halved(self):
+        os.makedirs(os.path.join(self.dir, "trend"))
+        line = json.dumps({"pad": "y" * 1000}) + "\n"
+        n = (1024 * 1024) // len(line) + 2
+        with open(self._path("layer"), "w") as f:
+            for i in range(n):
+                f.write(json.dumps({"i": i, "pad": "y" * 1000}) + "\n")
+        res = self.svc.handle({"cmd": "trend_log", "kind": "layer",
+                               "rec": {"i": "last"}})
+        self.assertTrue(res["ok"])
+        size = os.path.getsize(self._path("layer"))
+        self.assertLess(size, 0.6 * 1024 * 1024)
+        self.assertGreater(size, 0.4 * 1024 * 1024)
+        with open(self._path("layer")) as f:
+            recs = [json.loads(x) for x in f.read().splitlines()]
+        # the newest kept, the oldest gone, whole lines only
+        self.assertEqual(recs[-1]["i"], "last")
+        self.assertNotEqual(recs[0]["i"], 0)
+        self.assertGreater(recs[0]["i"], n // 3)
 
 
 if __name__ == "__main__":

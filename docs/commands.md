@@ -46,6 +46,15 @@ See [first-layer.md](first-layer.md).
 | `FIRST_LAYER_SCAN PHASE=before\|after\|cancel` | `before`: scans the bare plate under the print's objects. `after` (at layer 2, or `FINAL=1` from END_PRINT): pauses, scans the same rows, reports the real first-layer thickness, then primes the nozzle (`TIP=5` mm to refill it, a `PRIME=20` mm purge line in front of the objects, else beside or behind them; `TIP=0 PRIME=0` = none) and resumes. The fitted line ramp is kept per filament (`fl_line_ramp`) for parts too small to fit it. `cancel`: forgets the pending check. When the helper or the driver fails the print goes on without the check. Per object a verdict (failed / borderline / ok); with the `First_Layer_Action` switch on, failed objects are excluded and the print pauses when none would be left or nothing stuck ([details](first-layer.md#verdict-per-object)). `PRINT_MIN=x,y PRINT_MAX=x,y` (the slicer's whole first layer): the prime keeps off brim and skirt. | service, `[exclude_object]` |
 | `FIRST_LAYER_BIAS [VALUE=] [CLEAR=1] [PLATE=] [FILAMENT=]` | The first-layer check's LiDAR bias (LiDAR minus true height, mm, at most ±0.15) per plate and filament, taken off before the check reports or learns ([first-layer.md](first-layer.md#lidar-bias-per-platefilament)). `VALUE=` sets it for the current plate (`LIDAR_PLATE`) and the last filament (`last_filament_name`), `PLATE=` / `FILAMENT=` choose others, `CLEAR=1` removes it, no parameters: lists all. | a plate set |
 
+## Print checks
+
+Optional LiDAR steps around a print. The hooks that run them are in
+`lidar.example.cfg`, each behind a switch that is off by default.
+
+| Command | What it does | Needs |
+|---|---|---|
+| `LIDAR_PREFLIGHT [PLATE=] [FILAMENT_NAME=] [FILAMENT_TYPE=] [FIRST_LAYER_HEIGHT=] [NOZZLE=]` | Checks the LiDAR before a print, in this order: the service answers a ping (3 s), the module answers with a temperature of 5-80 °C, and when homed: the laser over `zero_reference_position` (without one: the centre of the laser's area) at `scan_z`, the module's self test, and the laser line at least 80% seen at the job's exposure (points / 1520). A move the travel or a keep-out zone refuses is skipped, not failed. Never raises: the result is `printer.lidar.preflight_ok` / `preflight_reason` for 3 h; `_LIDAR_PREFLIGHT` and the other hooks skip their LiDAR steps when it is False (the mesh uses the probe). A failure also calls the notify macro (`notify_macro`). Keeps the parameters as the print's job context (plate for later steps; `PLATE=` else `lidar_plate`). Each run is a record for the trend page (`trend_log`). | |
+
 ## Filament card (`filament_store.py`)
 
 Values saved per filament and nozzle (key `<name>|<nozzle>`, e.g.
@@ -89,7 +98,7 @@ plugin (exact keys, and the old keys on 0.4, only).
 | `MESH_BENCHMARK_RUN [BED_TEMP=70] [SOAK=10]` | heat, soak, `MESH_BENCHMARK` |
 | `LIDAR_PA_CALIBRATION [METHOD=IR\|LIDAR\|BOTH]`, `LIDAR_FLOW_CALIBRATION [METHOD=BOTH\|IR\|LIDAR]`, `LIDAR_OFFSET_CALIBRATION`, `CREALITY_PA_TEST` | the calibration prints with default temperatures (PA/flow: FILAMENT_NAME defaults to the last printed filament; replace 0.4.0's `LIDAR_PA_FLOW_CALIBRATION`) |
 | `_LIDAR_SWITCHES` (+ restore/save delayed G-code) | keeps the switches across restarts |
-| `_LIDAR_PRINT_START`, `_LIDAR_START_PRINT_MESH`, `_LIDAR_PRINT_SCAN`, `_FIRST_LAYER_AFTER`, `_LIDAR_PRINT_END`, `_LIDAR_PRINT_CANCEL` | hooks for your START_PRINT, layer change, END_PRINT and CANCEL_PRINT |
+| `_LIDAR_PRINT_START`, `_LIDAR_PREFLIGHT`, `_LIDAR_START_PRINT_MESH`, `_LIDAR_PRINT_SCAN`, `_FIRST_LAYER_AFTER`, `_LIDAR_PRINT_END`, `_LIDAR_PRINT_CANCEL` | hooks for your START_PRINT, layer change, END_PRINT and CANCEL_PRINT (`_LIDAR_PREFLIGHT {rawparams}`: `LIDAR_PREFLIGHT` when a LiDAR switch in its `variable_switches` is on) |
 | `_FIRST_LAYER_OFFSET`, `_LIDAR_FLOW_APPLY` | 0.5's hooks, now wrappers of `FILAMENT_APPLY` |
 
 ## `[lidar]` options
@@ -108,10 +117,21 @@ Full list with comments: [`config/generic.cfg`](../config/generic.cfg).
 | `mesh_max_count` | 30 | most mesh points per axis |
 | `touch` | auto | `load_cell`, `probe`, `gcode` or `none`; auto: load_cell, else probe, else none |
 | `touch_gcode`, `touch_result` | `NOZZLE_TOUCH`, none | `touch: gcode`: the command, and the status value `object:key` with the contact Z |
-| `touch_temp`, `touch_wipe_gcode` | 150, none | nozzle temperature for touches; cleaning command before them |
+| `touch_temp`, `touch_wipe_gcode` | 150, none | nozzle temperature for touches (a hotter nozzle is waited for until it has cooled to it); cleaning command before them |
 | `data_dir`, `gcode_dir` | next to `[virtual_sdcard] path` | where scans and generated test prints go |
 | `dwell_settle`, `dwell_margin` | 0.05, 0.015 | dwell scan timing (K1 Max: 0.03, 0.01) |
 | `camera` | True when `x_dir` is -1 | camera calibrations with the helper ([camera.md](camera.md)); the analysis assumes the K1 Max mounting |
+| `notify_macro` | `_NOTIFY` | your own macro for warnings, e.g. a phone notification: called as `<macro> MSG="..." LEVEL=info\|warn\|error` only when it exists; empty = never |
+
+## Status (`printer.lidar`)
+
+| Field | What |
+|---|---|
+| `last_result` | the last result of `LIDAR_BED_MESH`, `MESH_COMPARE`, `SKEW_SCAN`, `SKEW_CALIBRATE`, `LIDAR_PA_ANALYZE`, `LIDAR_OFFSET_CALIBRATE` |
+| `first_layer_armed` | a first-layer check waits for layer 2 |
+| `preflight_ok` | `LIDAR_PREFLIGHT` in the last 3 h: True / False; None: not run (blocks nothing) |
+| `preflight_reason` | why it failed, else empty |
+| `plate_clear` | `LIDAR_PLATE_CHECK`'s last verdict; None until it runs |
 
 ## Saved variables (`variables.cfg`)
 

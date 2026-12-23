@@ -576,6 +576,8 @@ class Service:
                     time.strftime("%Y%m%d-%H%M%S"),)), "w") as f:
                 json.dump({"names": req["names"], "result": res}, f)
             return {"ok": True, "result": res}
+        if cmd == "trend_log":
+            return self.trend_log(req.get("kind"), req.get("rec"))
         if cmd == "benchmark_save":
             # MESH_BENCHMARK: the run as JSON + an HTML page, kept per run
             d = os.path.join(self.data_dir, "benchmarks")
@@ -607,6 +609,42 @@ class Service:
         if cmd == "offset_cam":
             return self.offset_cam(req)
         return {"ok": False, "error": "unknown command %r" % (cmd,)}
+
+    # trend_log: one JSON line per record in trend/<kind>.jsonl (LiDAR
+    # pre-flight and print checks; the trend page reads them)
+    TREND_KINDS = ("preflight", "soak", "plate", "purge", "layer", "vars")
+    TREND_MAX_REC = 16 * 1024
+    TREND_MAX_FILE = 1024 * 1024
+
+    def trend_log(self, kind, rec):
+        """Append rec to trend/<kind>.jsonl (kinds: TREND_KINDS only); a
+        record over TREND_MAX_REC bytes is refused, a file over
+        TREND_MAX_FILE loses its oldest half (whole lines)."""
+        if not isinstance(kind, str) or kind not in self.TREND_KINDS:
+            return {"ok": False, "error": "trend_log: unknown kind %r"
+                    % (kind,)}
+        if not isinstance(rec, dict):
+            return {"ok": False, "error": "trend_log: the record is not an"
+                    " object"}
+        line = json.dumps(rec, sort_keys=True) + "\n"
+        if len(line.encode()) > self.TREND_MAX_REC:
+            return {"ok": False, "error": "trend_log: record over %d bytes"
+                    % (self.TREND_MAX_REC,)}
+        d = os.path.join(self.data_dir, "trend")
+        os.makedirs(d, exist_ok=True)
+        path = os.path.join(d, kind + ".jsonl")
+        # (the caller holds svc.lock: one request at a time)
+        with open(path, "a") as f:
+            f.write(line)
+        if os.path.getsize(path) > self.TREND_MAX_FILE:
+            with open(path, "rb") as f:
+                data = f.read()
+            cut = data.find(b"\n", len(data) // 2)
+            tmp = path + ".tmp"
+            with open(tmp, "wb") as f:
+                f.write(data[cut + 1:] if cut >= 0 else b"")
+            os.replace(tmp, path)
+        return {"ok": True}
 
     EXPOSURES = (1000, 2000, 4000, 8000)
     FULL_LINE = 1520          # level 0 points of a fully seen line

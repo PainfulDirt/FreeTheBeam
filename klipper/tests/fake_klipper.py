@@ -99,6 +99,8 @@ def make_lidar(axis_min=(-2.0, -2.0), axis_max=(306.5, 306.0),
     L.x_offset, L.y_offset, L.offset_z = offset[0], offset[1], 3.0
     L.x_per_z = L.y_per_z = 0.0
     L.twist_reading = lambda x, y, z=None: 0.0
+    L.preflight, L.job_ctx, L.job_ctx_time = None, {}, None
+    L.plate_clear, L.notify_macro = None, "_NOTIFY"
     for k, v in attrs.items():
         setattr(L, k, v)
     objs["_looked_up"] = looked_up

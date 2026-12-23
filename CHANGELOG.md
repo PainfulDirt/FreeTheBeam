@@ -12,6 +12,22 @@ fixes of a review of the LiDAR code (service replies, laser, meshes, timing,
 helper service, bridge, camera) and new checks around the print.
 
 ### Added
+- **`LIDAR_PREFLIGHT`**: checks the LiDAR before a print (service ping,
+  module temperature 5-80 °C, and when homed: the self test and at least
+  80% of the laser line seen at scan height over the zero reference). It
+  never stops the print: `printer.lidar.preflight_ok` / `preflight_reason`
+  hold the result for 3 h, and the hooks in `lidar.example.cfg` skip their
+  LiDAR steps when it failed (the mesh uses the probe). It keeps
+  START_PRINT's `PLATE=`, filament, first-layer height and `NOZZLE=` as the
+  job context of the later checks. New hook `_LIDAR_PREFLIGHT {rawparams}`
+  (runs it when a LiDAR switch is on).
+- `notify_macro` in `[lidar]` (default `_NOTIFY`): your own macro, called as
+  `<macro> MSG="..." LEVEL=info|warn|error` for LiDAR warnings, e.g. a
+  failed pre-flight; nothing happens when the macro doesn't exist.
+- Status fields `preflight_ok`, `preflight_reason`, `plate_clear`.
+- Helper: `trend_log` keeps one JSON line per pre-flight and print check in
+  `trend/<kind>.jsonl` in the data folder (a record at most 16 kB, a file
+  at most 1 MB: the oldest half goes).
 - `FILAMENT_STORE_EXPORT`: the saved PA, flow and Z offset per filament
   and nozzle as JSON (`export_path` in `[filament_store]`, default
   `filament_store_export.json` next to `printer.cfg`), e.g. for a script
@@ -64,6 +80,10 @@ helper service, bridge, camera) and new checks around the print.
   restart it could analyse another job's files.
 
 ### Upgrading
+- To use the pre-flight: add `_LIDAR_PREFLIGHT {rawparams}` to START_PRINT
+  after homing and heating the bed, before the mesh, and copy the new
+  `_LIDAR_START_PRINT_MESH` and `_LIDAR_PRINT_SCAN` (they skip the LiDAR
+  after a failed pre-flight) from `lidar.example.cfg`.
 - Pass the nozzle to `FILAMENT_APPLY`: `NOZZLE="{params.NOZZLE|default('')}"`,
   and `NOZZLE=[nozzle_diameter]` to START_PRINT in the slicer (or save
   `nozzle_diameter`). Values saved by 0.6.0 are used for the 0.4 nozzle

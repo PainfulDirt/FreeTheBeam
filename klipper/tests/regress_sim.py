@@ -336,6 +336,9 @@ def build(data_dir):
     L.dwell_settle, L.dwell_margin = 0.03, 0.01
     L.frame_period, L.frame_latency, L.frame_spread = 0.235, 0.194, 0.05
     L.sock, L.fl, L.drv_buf = None, None, b""
+    # LIDAR_PREFLIGHT not run: no job context, nothing blocked
+    L.preflight, L.job_ctx, L.job_ctx_time = None, {}, None
+    L.plate_clear, L.notify_macro = None, "_NOTIFY"
     L.data_dir = data_dir
     queue = []
 

@@ -125,6 +125,8 @@ def make_lidar(objs=None, gcode=None, service=None):
     L.mesh_info = {}
     L.last_result = {}
     L.fl = None
+    L.preflight, L.job_ctx, L.job_ctx_time = None, {}, None
+    L.plate_clear, L.notify_macro = None, "_NOTIFY"
     L.pf = None
     L.pa_test = None
     return L
