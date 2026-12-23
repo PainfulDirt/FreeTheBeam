@@ -1,0 +1,313 @@
+"""The installer's questions. Every one has a default from what detect.py
+found; --yes takes the defaults, --answers FILE (JSON) gives answers by key
+(the keys are the ones collect() returns; install.json keeps them for
+`upgrade`)."""
+import re
+
+from . import detect, presets
+
+
+class AskError(Exception):
+    pass
+
+
+TRUE = ("y", "yes", "true", "1", "on")
+FALSE = ("n", "no", "false", "0", "off")
+
+
+def _fmt(v, kind):
+    if v is None:
+        return "none"
+    if kind == "bool":
+        return "Y/n" if v else "y/N"
+    if kind == "pair":
+        return "%g,%g" % tuple(v)
+    if isinstance(v, float):
+        return "%g" % (v,)
+    return str(v)
+
+
+def parse(raw, kind, choices=None, allow_none=False):
+    """raw (a typed value from JSON, or text) as kind; ValueError if not."""
+    if allow_none and (raw is None or str(raw).strip().lower() == "none"):
+        return None
+    if kind == "str":
+        v = str(raw).strip()
+        if not v:
+            raise ValueError("empty")
+        return v
+    if kind in ("float", "int"):
+        try:
+            return float(raw) if kind == "float" else int(raw)
+        except (TypeError, ValueError):
+            raise ValueError("not a number: %r" % (raw,))
+    if kind == "bool":
+        if isinstance(raw, bool):
+            return raw
+        s = str(raw).strip().lower()
+        if s in TRUE:
+            return True
+        if s in FALSE:
+            return False
+        raise ValueError("yes or no, not %r" % (raw,))
+    if kind == "choice":
+        s = str(raw).strip()
+        if s not in choices:
+            raise ValueError("one of %s, not %r" % (", ".join(choices), s))
+        return s
+    if kind == "pair":
+        if isinstance(raw, (list, tuple)):
+            parts = list(raw)
+        else:
+            parts = str(raw).replace(",", " ").split()
+        try:
+            v = tuple(float(x) for x in parts)
+        except (TypeError, ValueError):
+            v = ()
+        if len(v) != 2:
+            raise ValueError("two numbers, X,Y: not %r" % (raw,))
+        return v
+    raise ValueError("unknown kind %s" % (kind,))
+
+
+class Asker:
+    def __init__(self, answers=None, interactive=True, inp=input, out=print):
+        self.given = dict(answers or {})
+        self.interactive = interactive
+        self.inp, self.out = inp, out
+        self.answers = {}
+
+    def say(self, text=""):
+        self.out(text)
+
+    def ask(self, key, text, default, kind="str", choices=None, help=None,
+            check=None, allow_none=False):
+        def accept(v):
+            err = check(v) if check is not None else None
+            if err:
+                raise ValueError(err)
+            return v
+        if key in self.given:
+            try:
+                v = accept(parse(self.given[key], kind, choices, allow_none))
+            except ValueError as e:
+                raise AskError("%s: %s" % (key, e))
+        elif not self.interactive:
+            if default is None and not allow_none:
+                raise AskError("%s: no default; give it in the answers file"
+                               " (%s)" % (key, text))
+            try:
+                v = accept(default)
+            except ValueError as e:
+                raise AskError("%s: %s" % (key, e))
+        else:
+            if help:
+                self.out("")
+                for ln in help.splitlines():
+                    self.out("  " + ln)
+            if choices:
+                self.out("  (%s)" % (", ".join(choices),))
+            while True:
+                raw = self.inp("? %s [%s]: " % (text, _fmt(default, kind)))
+                raw = raw.strip()
+                try:
+                    if not raw:
+                        if default is None and not allow_none:
+                            raise ValueError("an answer is needed")
+                        v = accept(default)
+                    else:
+                        v = accept(parse(raw, kind, choices, allow_none))
+                    break
+                except ValueError as e:
+                    self.out("  %s" % (e,))
+        self.answers[key] = v
+        return v
+
+
+IP = re.compile(r"^[A-Za-z0-9][A-Za-z0-9.\-]*$")
+
+
+def _check_host(v):
+    return None if IP.match(v) else "an IP address or a host name"
+
+
+def collect(env, asker):
+    """All answers for env's target (see the module doc). Raises
+    detect.DetectError for a config the installer can't work with, AskError
+    for a missing or bad answer when not interactive."""
+    a = asker.answers
+    a["warnings"] = warnings = []
+    cfg = env.config
+    kin = detect.kinematics(cfg)
+    if kin not in (None, "cartesian", "corexy", "corexz", "hybrid_corexy",
+                   "limited_cartesian", "limited_corexy"):
+        raise detect.DetectError(
+            "kinematics %s: FreeTheBeam plans its scans for printers whose X"
+            " and Y move independently (Cartesian, CoreXY)" % (kin,))
+    travel = detect.travel(cfg)
+    asker.ask("target", "Install for", env.target, "choice",
+              choices=[env.target])
+    names = presets.for_target(env.target)
+    p = asker.ask(
+        "printer", "Printer", names[0], "choice", choices=names,
+        help="\n".join("%-11s %s" % (n, presets.PRESETS[n]["title"])
+                       for n in names))
+    pre = presets.PRESETS[p]
+
+    # ---- where the module sits on the toolhead
+    mount = pre.get("mount")
+    if mount:
+        a.update(mount)
+    else:
+        asker.say("")
+        asker.say("Where the LiDAR sits. Measure from the nozzle to the middle"
+                  " of the laser line (the module's window), in mm. A ruler"
+                  " is enough: LIDAR_OFFSET_CALIBRATION measures it exactly"
+                  " later.")
+        asker.ask("x_offset", "X offset (+ = right of the nozzle, - = left)",
+                  -36.0, "float")
+        asker.ask("y_offset", "Y offset (+ = behind the nozzle, - = in front)",
+                  -21.2, "float")
+        o = asker.ask(
+            "orientation", "Orientation", "same", "choice",
+            choices=["same", "turned"],
+            help="The laser line must run along X (left-right).\n"
+                 "same    the module the same way round as on a K1 Max"
+                 " (x_dir -1)\n"
+                 "turned  turned by 180 degrees against that (x_dir 1)\n"
+                 "A wrong choice shows up as a mirrored result in"
+                 " LIDAR_OFFSET_CALIBRATION.")
+        a["x_dir"] = -1 if o == "same" else 1
+
+        def ok_height(h):
+            try:
+                presets.scan_z_for(h)
+            except ValueError as e:
+                return str(e)
+            return None
+        h = asker.ask(
+            "mount_height", "Height of the module's window above the nozzle"
+            " tip (mm)", presets.WORK_DISTANCE - 3.0, "float",
+            check=ok_height,
+            help="The module reads 25-28 mm below itself; the nozzle height"
+                 " for scans follows from this (23.5 mm: 3 mm, as on a K1"
+                 " Max).")
+        a["scan_z"] = presets.scan_z_for(h)
+    a["offset_z"] = a["scan_z"]
+    a["camera"] = a["x_dir"] < 0
+
+    # ---- touch method
+    modes = ["load_cell", "probe", "gcode", "none"]
+    t = asker.ask(
+        "touch", "Nozzle touch for the calibrations",
+        pre.get("touch", detect.touch_default(cfg)), "choice", choices=modes,
+        help="load_cell  Kalico's [load_cell_probe] (best: the nozzle"
+             " itself)\n"
+             "probe      your [probe]/[bltouch]/eddy probe, moved over the"
+             " spot\n"
+             "gcode      your own nozzle-touch command and the status value"
+             " with the contact Z\n"
+             "none       no touches: scans, meshes 1-4 and the first-layer"
+             " check still work")
+    if t == "gcode":
+        asker.ask("touch_gcode", "Touch command",
+                  pre.get("touch_gcode", "NOZZLE_TOUCH"))
+        asker.ask("touch_result", "Status value with the contact Z"
+                  " (object:key)",
+                  pre.get("touch_result", "nozzle_touch:last_touch_z"),
+                  check=lambda v: None if ":" in v else "object:key")
+    else:
+        a["touch_gcode"] = a["touch_result"] = None
+
+    # ---- mesh limits and the area the LiDAR reaches
+    lim = detect.mesh_limits(cfg)
+    if "mesh_min" in pre:
+        dmin, dmax = pre["mesh_min"], pre["mesh_max"]
+    elif lim:
+        dmin, dmax = lim
+    else:
+        dmin = (max(travel[0], 0.0) + 5.0, max(travel[2], 0.0) + 5.0)
+        dmax = (travel[1] - 5.0, travel[3] - 5.0)
+    mmin = asker.ask("mesh_min", "Mesh area from X,Y (keep off clips)", dmin,
+                     "pair")
+    mmax = asker.ask("mesh_max", "Mesh area to X,Y", dmax, "pair")
+    a["twist_y"] = pre.get("twist_y")
+    a["ytwist_x"] = pre.get("ytwist_x")
+    area = presets.laser_area(travel, (a["x_offset"], a["y_offset"]),
+                              mmin, mmax)
+    cov = presets.coverage(area, (mmin[0], mmax[0], mmin[1], mmax[1]))
+    asker.say("The LiDAR reaches X%.1f-%.1f Y%.1f-%.1f, %d %% of the mesh"
+              " area." % (area + (round(cov * 100),)))
+    for w in presets.mount_warnings(a["scan_z"], cov):
+        warnings.append(w)
+        asker.say("Note: " + w)
+
+    # ---- zero reference
+    a["zero_ref"] = None
+    if cfg is None or not cfg.has("bed_mesh"):
+        warnings.append("no [bed_mesh] section: LiDAR meshes need one (with"
+                        " zero_reference_position at your Z home spot)")
+    elif detect.zero_ref(cfg) is None:
+        hx = detect.home_xy(cfg) or (round((travel[0] + travel[1]) / 2, 1),
+                                     round((travel[2] + travel[3]) / 2, 1))
+        asker.ask(
+            "zero_ref", "[bed_mesh] zero_reference_position (your Z home"
+            " spot; none: leave it)", hx, "pair", allow_none=True,
+            help="The LiDAR has no absolute height: its meshes are made 0"
+                 " where Z is homed. [bed_mesh] has no"
+                 " zero_reference_position;\nthe installer can add it.")
+
+    # ---- the analysis service
+    if env.target == "k1":
+        h = asker.ask(
+            "helper", "Where the analysis runs", "local", "choice",
+            choices=["local", "remote", "none"],
+            help="local   on the K1 itself (slower, no camera or flow"
+                 " calibrations: no numpy here)\n"
+                 "remote  on a helper computer (a Pi 4 is plenty): everything"
+                 "; run `sh install.sh helper K1_IP` there\n"
+                 "none    only basic scans (no meshes, no first-layer check)")
+    else:
+        h = asker.ask(
+            "helper", "Where the analysis runs", "same_host", "choice",
+            choices=["same_host", "none"],
+            help="same_host  the helper service on this computer (meshes,"
+                 " first-layer check, camera calibrations with numpy)\n"
+                 "none       only basic scans")
+        if h == "same_host" and not env.numpy:
+            warnings.append("no numpy/PIL here: the camera and flow"
+                            " calibrations need them (apt install"
+                            " python3-numpy python3-pil)")
+    a["helper_ip"] = None
+    if h == "remote":
+        asker.ask("helper_ip", "Helper computer's IP address", None,
+                  check=_check_host)
+
+    # ---- the module (host: the udev rule names it by its USB serial)
+    a["driver_serial"] = None
+    if env.target == "host":
+        sn = env.usb[0] if len(env.usb) == 1 else None
+        if sn is None and "driver_serial" not in asker.given:
+            asker.say("Found %d CH343 USB devices (1a86:55d3) with a serial"
+                      " number%s." % (len(env.usb), ": " + ", ".join(env.usb)
+                                      if env.usb else ""))
+        asker.ask("driver_serial", "The LiDAR module's USB serial (plug it"
+                  " in, or: udevadm info -a /dev/ttyACM0 | grep serial)", sn,
+                  check=lambda v: None if re.match(r"^[A-Za-z0-9_.\-]+$", v)
+                  else "letters and digits only")
+
+    # ---- print hooks, Moonraker, restart
+    if env.target == "k1":
+        asker.ask("hooks", "Hook the LiDAR into Simple AF's print macros"
+                  " (only hooks you haven't defined)", True, "bool")
+    else:
+        a["hooks"] = False
+    has_mr = env.exists(env.moonraker_conf)
+    asker.ask("update_manager", "Add FreeTheBeam to Moonraker's update"
+              " manager", has_mr, "bool")
+    asker.ask("webcam", "Add the LiDAR's IR camera as a webcam (shown while"
+              " the LiDAR_Camera switch is on)",
+              has_mr and p == "k1max", "bool")
+    asker.ask("restart", "Restart Klipper when done (only if it is idle)",
+              True, "bool")
+    return a

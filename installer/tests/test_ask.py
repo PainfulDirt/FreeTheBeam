@@ -1,0 +1,190 @@
+"""installer/ftb/ask.py: the questions, interactive or from defaults and an
+answers file, and the answer set collect() builds from the machine."""
+import os
+import sys
+import tempfile
+import unittest
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.join(HERE, ".."))
+sys.path.insert(0, HERE)
+import fakeroot  # noqa: E402
+from ftb import ask, detect  # noqa: E402
+
+
+def scripted(lines):
+    it = iter(lines)
+    return lambda prompt="": next(it)
+
+
+class Quiet:
+    def __init__(self):
+        self.lines = []
+
+    def __call__(self, *a):
+        self.lines.append(" ".join(str(x) for x in a))
+
+    def text(self):
+        return "\n".join(self.lines)
+
+
+class TestAsker(unittest.TestCase):
+    def test_asker_noninteractive_defaults(self):
+        a = ask.Asker(interactive=False, out=Quiet())
+        self.assertEqual(a.ask("x", "X?", -36.0, "float"), -36.0)
+        self.assertEqual(a.ask("b", "B?", True, "bool"), True)
+        self.assertEqual(a.ask("p", "P?", (1.0, 2.0), "pair"), (1.0, 2.0))
+        self.assertEqual(a.answers, {"x": -36.0, "b": True, "p": (1.0, 2.0)})
+
+    def test_given_answers_win_and_are_parsed(self):
+        a = ask.Asker({"x": "12.5", "p": [3, 4], "c": "probe", "b": "no",
+                       "n": "none"}, interactive=False, out=Quiet())
+        self.assertEqual(a.ask("x", "X?", 0.0, "float"), 12.5)
+        self.assertEqual(a.ask("p", "P?", None, "pair"), (3.0, 4.0))
+        self.assertEqual(a.ask("c", "C?", "none", "choice",
+                               choices=["probe", "none"]), "probe")
+        self.assertIs(a.ask("b", "B?", True, "bool"), False)
+        self.assertIsNone(a.ask("n", "N?", (1.0, 1.0), "pair",
+                                allow_none=True))
+
+    def test_bad_given_answer_raises(self):
+        a = ask.Asker({"x": "abc", "c": "laser"}, interactive=False,
+                      out=Quiet())
+        with self.assertRaises(ask.AskError) as cm:
+            a.ask("x", "X?", 0.0, "float")
+        self.assertIn("x", str(cm.exception))
+        with self.assertRaises(ask.AskError):
+            a.ask("c", "C?", "none", "choice", choices=["probe", "none"])
+
+    def test_asker_reask_on_bad_float(self):
+        out = Quiet()
+        a = ask.Asker(interactive=True, inp=scripted(["abc", "", "7"]),
+                      out=out)
+        # "abc" is refused, "" takes the default... of the second question
+        self.assertEqual(a.ask("x", "X?", 1.5, "float"), 1.5)
+        self.assertIn("not a number", out.text())
+        self.assertEqual(a.ask("y", "Y?", 0.0, "float"), 7.0)
+
+    def test_check_refuses_and_reasks(self):
+        out = Quiet()
+        a = ask.Asker(interactive=True, inp=scripted(["-1", "20"]), out=out)
+        v = a.ask("h", "H?", 23.5, "float",
+                  check=lambda v: "must be > 0" if v <= 0 else None)
+        self.assertEqual(v, 20.0)
+        self.assertIn("must be > 0", out.text())
+
+    def test_check_noninteractive_raises(self):
+        a = ask.Asker({"h": -1}, interactive=False, out=Quiet())
+        with self.assertRaises(ask.AskError):
+            a.ask("h", "H?", 23.5, "float",
+                  check=lambda v: "must be > 0" if v <= 0 else None)
+
+
+class TestCollect(unittest.TestCase):
+    def k1(self, extra=None, **given):
+        root = fakeroot.k1(tempfile.mkdtemp(), extra)
+        env = detect.detect(root)
+        out = Quiet()
+        a = ask.collect(env, ask.Asker(given, interactive=False, out=out))
+        return a, out
+
+    def pi(self, extra=None, usb=fakeroot.PI_USB, **given):
+        root = fakeroot.pi(tempfile.mkdtemp(), extra, usb=usb)
+        env = detect.detect(root, home="/home/pi")
+        out = Quiet()
+        a = ask.collect(env, ask.Asker(given, interactive=False, out=out))
+        return a, out
+
+    def test_collect_k1_all_defaults(self):
+        a, out = self.k1()
+        self.assertEqual(a["target"], "k1")
+        self.assertEqual(a["printer"], "k1max")
+        self.assertEqual((a["x_offset"], a["y_offset"], a["x_dir"]),
+                         (-36.0, -21.2, -1))
+        self.assertEqual((a["scan_z"], a["offset_z"]), (3.0, 3.0))
+        self.assertEqual(a["mesh_min"], (5.0, 5.0))
+        self.assertEqual(a["mesh_max"], (270.0, 265.0))
+        self.assertEqual(a["twist_y"], 145.0)
+        self.assertEqual(a["ytwist_x"], (100.0, 200.0))
+        self.assertEqual(a["touch"], "load_cell")
+        self.assertEqual(a["helper"], "local")
+        self.assertIsNone(a["zero_ref"])     # the config has one
+        self.assertTrue(a["hooks"])
+        self.assertTrue(a["update_manager"])
+        self.assertTrue(a["webcam"])
+        self.assertTrue(a["restart"])
+        self.assertTrue(a["camera"])
+        self.assertEqual(a["warnings"], [])
+
+    def test_collect_k1_remote_helper(self):
+        a, out = self.k1(helper="remote", helper_ip="192.168.1.34")
+        self.assertEqual((a["helper"], a["helper_ip"]),
+                         ("remote", "192.168.1.34"))
+
+    def test_collect_k1_remote_helper_needs_ip(self):
+        with self.assertRaises(ask.AskError):
+            self.k1(helper="remote")
+
+    def test_collect_pi_mount_answers(self):
+        a, out = self.pi(x_offset=30, y_offset=0, mount_height=20.5,
+                         orientation="turned")
+        self.assertEqual(a["printer"], "generic")
+        self.assertEqual((a["x_offset"], a["y_offset"]), (30.0, 0.0))
+        self.assertEqual((a["scan_z"], a["offset_z"]), (6.0, 6.0))
+        self.assertEqual(a["x_dir"], 1)
+        self.assertFalse(a["camera"])
+        self.assertEqual(a["touch"], "probe")          # [bltouch]
+        self.assertEqual(a["helper"], "same_host")
+        self.assertEqual(a["driver_serial"], "5A1F012345")
+        self.assertEqual(a["mesh_min"], (10.0, 10.0))  # [bed_mesh]'s
+        self.assertEqual(a["mesh_max"], (190.0, 225.0))
+        # no zero reference in [bed_mesh]: the Z home spot is offered
+        self.assertEqual(a["zero_ref"], (117.5, 117.5))
+        self.assertFalse(a["hooks"])
+        self.assertFalse(a["webcam"])
+
+    def test_collect_pi_coverage_warning(self):
+        a, out = self.pi(x_offset=-150, y_offset=0, mount_height=23.5)
+        self.assertTrue(any("%" in w for w in a["warnings"]))
+        self.assertIn("reaches only", out.text())
+
+    def test_collect_pi_module_too_low_refused(self):
+        with self.assertRaises(ask.AskError):
+            self.pi(mount_height=-2)
+
+    def test_collect_pi_no_module_needs_serial(self):
+        with self.assertRaises(ask.AskError) as cm:
+            self.pi(usb=())
+        self.assertIn("driver_serial", str(cm.exception))
+        a, out = self.pi(usb=(), driver_serial="ABC123")
+        self.assertEqual(a["driver_serial"], "ABC123")
+
+    def test_collect_ender_preset_touch_gcode(self):
+        a, out = self.pi(printer="ender3v3se")
+        self.assertEqual(a["touch"], "gcode")
+        self.assertEqual(a["touch_gcode"], "NOZZLE_TOUCH")
+        self.assertEqual(a["touch_result"], "nozzle_touch:last_touch_z")
+        self.assertEqual(a["mesh_max"], (215.0, 215.0))
+
+    def test_collect_missing_stepper_clear_error(self):
+        root = fakeroot.pi(tempfile.mkdtemp(), {
+            "home/pi/printer_data/config/printer.cfg":
+                "[include gone.cfg]\n[printer]\nkinematics: corexy\n"})
+        env = detect.detect(root, home="/home/pi")
+        with self.assertRaises(detect.DetectError) as cm:
+            ask.collect(env, ask.Asker({}, interactive=False, out=Quiet()))
+        self.assertIn("[stepper_x]", str(cm.exception))
+        self.assertIn("gone.cfg", str(cm.exception))
+
+    def test_collect_refuses_delta(self):
+        root = fakeroot.pi(tempfile.mkdtemp(), {
+            "home/pi/printer_data/config/printer.cfg":
+                "[printer]\nkinematics: delta\n"})
+        env = detect.detect(root, home="/home/pi")
+        with self.assertRaises(detect.DetectError) as cm:
+            ask.collect(env, ask.Asker({}, interactive=False, out=Quiet()))
+        self.assertIn("delta", str(cm.exception))
+
+
+if __name__ == "__main__":
+    unittest.main()
