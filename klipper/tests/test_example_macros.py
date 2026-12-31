@@ -325,6 +325,14 @@ class CalibrationMacros(unittest.TestCase):
                      params={"AXIS": "X", "GRID": "7,5"})
         self.assertTrue(out[0].startswith("RESPOND TYPE=error"), out)
 
+    def test_xy_check_meshes_first_and_not_in_a_print(self):
+        run = "gcode_macro LIDAR_XY_CHECK_RUN"
+        out = render(run, {}, params={"MOTOR": "a", "REVERSE": "0"})
+        self.assertLess(out.index("LIDAR_MESH LEVEL=1"),
+                        out.index("LIDAR_XY_CHECK MOTOR=A REVERSE=0"))
+        self.assertIn("MOTOR=A, B or BOTH", render(run, {}, params={
+            "MOTOR": "X"}))
+
     def test_cancelled_calibration_restores_pa(self):
         out = render("gcode_macro _LIDAR_PRINT_CANCEL", {},
                      fstore={"key": "PLA", "pa": 0.036, "pa_source": "PLA"},

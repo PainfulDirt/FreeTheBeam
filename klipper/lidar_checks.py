@@ -426,3 +426,73 @@ def layer_verdict(heights, top_mm, slack=0.3, low=0.5, high=0.3):
     if med > top_mm + high:
         return "high", med
     return "ok", med
+
+
+# --- belt and pulley check from photos (LIDAR_XY_CHECK) ----------------------
+# mm of belt a row must cover: the check takes a running straight line over
+# +-45 mm off, so less than this leaves nothing to judge
+XY_MIN_BELT = 150.0
+XY_LEAD = 3             # steps before the first photo of a row
+
+
+def xy_rows(kin, area, step, reverse, motors="AB"):
+    """The rows of photos that turn one X/Y motor at a time.
+
+    kin: Klipper's [printer] kinematics; area: the nozzle's x0, x1, y0, y1;
+    step: mm between two photos; reverse: how many of the spots are also
+    reached from the other side; motors: "A", "B" or both ("AB").
+    corexy: diagonals (X-Y constant = only motor A = stepper_x turns, X+Y
+    constant = only motor B = stepper_y); cartesian: along X and along Y.
+
+    -> one dict per motor: motor, stepper, label (what "belt" is), k (mm of
+    belt per mm of the head's way), points [(x, y)], belt [mm, rising],
+    lead [3 positions before the first point, one step apart: after a single
+    long move the head stopped 14 um off, 2026-12-31] and reverse [(index,
+    3 positions from the other side)], last spot first (the way back).
+    ValueError with the reason."""
+    kin = str(kin)
+    if kin.startswith("limited_"):          # Kalico: the same motors
+        kin = kin[len("limited_"):]
+    if kin not in ("corexy", "cartesian"):
+        raise ValueError("%s kinematics: only corexy and cartesian printers"
+                         % (kin,))
+    x0, x1, y0, y1 = area
+    cx, cy = (x0 + x1) / 2.0, (y0 + y1) / 2.0
+    half = min(x1 - x0, y1 - y0) / 2.0
+    r2 = math.sqrt(2.0)
+    lines = {"corexy": {
+        "A": ("stepper_x", "X+Y", r2, (cx - half, cy - half), 1.0, 1.0,
+              2.0 * half * r2),
+        "B": ("stepper_y", "X-Y", r2, (cx - half, cy + half), 1.0, -1.0,
+              2.0 * half * r2)}, "cartesian": {
+        "A": ("stepper_x", "X", 1.0, (x0, cy), 1.0, 0.0, x1 - x0),
+        "B": ("stepper_y", "Y", 1.0, (cx, y0), 0.0, 1.0, y1 - y0)}}[kin]
+    out = []
+    for m in motors:
+        stepper, label, k, (sx, sy), ux, uy, length = lines[m]
+        un = math.hypot(ux, uy)
+        ux, uy = ux / un, uy / un
+        n = int(length / step + 1e-6) + 1 - XY_LEAD     # photos
+        if (n - 1) * step * k < XY_MIN_BELT:
+            raise ValueError(
+                "motor %s: the row is too short (%.0f mm of belt, %.0f needed)"
+                % (m, max(0, n - 1) * step * k, XY_MIN_BELT))
+
+        def at(i):
+            s = (i + XY_LEAD) * step
+            return round(sx + ux * s, 4), round(sy + uy * s, 4)
+        points = [at(i) for i in range(n)]
+        sign = {"X+Y": (1, 1), "X-Y": (1, -1), "X": (1, 0), "Y": (0, 1)}[label]
+        last = n - 1 - XY_LEAD              # room for the way in
+        cnt = min(reverse, last + 1)
+        spots = [] if cnt < 1 else sorted(set(
+            int(round(last * (i + 0.5) / cnt)) for i in range(cnt)),
+            reverse=True)
+        out.append({
+            "motor": m, "stepper": stepper, "label": label, "k": k,
+            "points": points,
+            "belt": [round(sign[0] * x + sign[1] * y, 4) for x, y in points],
+            "lead": [at(i - XY_LEAD) for i in range(XY_LEAD)],
+            "reverse": [(i, [at(i + j) for j in range(XY_LEAD, 0, -1)])
+                        for i in spots]})
+    return out

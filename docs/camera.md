@@ -181,6 +181,43 @@ The LiDAR fit of the 1-layer cross accepts a cross that reads low (~0.08 of
 LiDAR-measured value; the LiDAR's own point cloud of a printed line
 confirmed the same ~0.5 mm (camera mapping and LiDAR within 0.09 mm).
 
+## Checking the X/Y belts (LIDAR_XY_CHECK)
+
+`LIDAR_XY_CHECK_RUN` shows how evenly the X and Y motors move the head,
+without a print and without an accelerometer. The camera photographs the
+plate's texture every 3 mm along a row that turns **one motor only**: on a
+CoreXY printer the diagonals (along X+Y only motor A = `stepper_x` turns,
+along X-Y only motor B = `stepper_y`), on a cartesian one a row along X
+(motor A) and one along Y (motor B). Two neighbouring photos overlap, so
+their shift is the way the head really went. 12 places are then reached
+once more from the other side.
+
+The plate must be empty and textured: without enough texture the command
+stops before the row. The bed can be cold or hot, the heaters are left
+alone. ~11 min per motor on a K1 Max.
+
+```
+LiDAR XY check motor A: 1 spot, 0.09 mm at X+Y 289 (belt: look there and at every idler it passes); pulley 0.007 mm: fine; other direction 0.10 mm; noise 0.005 mm
+```
+
+- **spot**: the head is off for a few centimetres of the belt and then right
+  again. The place is given as X+Y (or X-Y, X, Y) of the nozzle. Dirt or
+  damage on the belt, or an idler; under ~0.03 mm it isn't told from noise.
+- **pulley**: an error that repeats every turn of the motor
+  (`rotation_distance`). 5-10 µm is normal; above 0.02 mm the pulley runs
+  out of true or has dirt between its teeth.
+- **other direction**: how far apart the head stops when it comes from the
+  other side (belt tension, friction, play). A number to compare with later
+  runs; there is no limit for it yet.
+- A run is compared with the last earlier one of the same motor. The page
+  with the charts stays on the helper (`xycheck/`); the photos are deleted
+  (`KEEP=1` keeps them).
+
+It is a check, not a calibration: it changes nothing, and it can't see an
+error that grows slowly over the whole bed (wrong `rotation_distance`,
+skew; measure a printed part or use `SKEW_CALIBRATE` for those). The limits
+come from one K1 Max and are provisional.
+
 ## Known limitations (0.5.0)
 
 - Tested on one K1 Max, one plate and one filament (white matte PLA on black

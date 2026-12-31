@@ -43,6 +43,7 @@ normal prints since then.
 | `LIDAR_GRID_CALIBRATE` (`LIDAR_MESH_CALIBRATION GRID=7,5`) | 2026-11-01, at 60, 70 and 100 °C | Rest after the X and Y curves 11-13 µm rms; the three temperatures agree within run-to-run scatter |
 | `LIDAR_MESH_CALIBRATION` with the bed heater restored after a failed touch (0.5.0) | 2026-11-17, at 60 °C | ran through; X line to X269 |
 | `LIDAR_PLATE` (calibration runs per plate, 0.5.0) | 2026-11-17 | the K1's runs tagged by date (textured / black PEI); meshes use the current plate's runs |
+| `LIDAR_XY_CHECK` | 2026-12-31, on the photos of that day's experiment on the K1 Max (textured PEI) | a diagonal row of 113 photos gives one spot of 0.09 mm at X+Y 289; the rows along X and Y and a check row at Y100 of the same day have it in the same place. **The command itself has not run on a printer yet**; cartesian printers: offline tests only |
 | `CREALITY_PA_TEST` | prints | Read by eye; not scanned or analysed |
 
 ## Bed mesh

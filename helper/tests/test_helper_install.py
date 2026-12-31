@@ -62,7 +62,7 @@ class TestInstall(unittest.TestCase):
         loop = sh[i:sh.index("; do", i)].replace("\\\n", " ").split()
         for m in ("lidar.py", "lidar_checks.py", "lidar_service.py",
                   "lidar_camera.py", "lidar_pa_flow.py", "lidar_bands.py",
-                  "lidar_trend.py"):
+                  "lidar_trend.py", "lidar_xycheck.py"):
             self.assertIn(m, loop, m)
 
 

@@ -27,7 +27,7 @@ chmod 0750 /var/lib/k1-lidar
 cp "$R/klipper/lidar.py" "$R/klipper/lidar_checks.py" "$R"/helper/lidar_*.py \
     /opt/k1-lidar/
 for m in lidar.py lidar_checks.py lidar_service.py lidar_camera.py \
-        lidar_pa_flow.py lidar_bands.py lidar_trend.py; do
+        lidar_pa_flow.py lidar_bands.py lidar_trend.py lidar_xycheck.py; do
     [ -f "/opt/k1-lidar/$m" ] || { echo "install.sh: missing /opt/k1-lidar/$m" >&2; exit 1; }
 done
 # the camera calibrations and the PA / flow analysis (numpy + PIL)

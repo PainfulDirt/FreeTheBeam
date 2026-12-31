@@ -107,6 +107,14 @@
 #       the same spot before moving on; X curve -> lidar_twist, Y curve ->
 #       lidar_ytwist, the rest reported and kept as data (lidar_grid). After
 #       Axis Twist Mesh (github.com/sterling5241/axis-mesh, with permission)
+#   LIDAR_XY_CHECK [MOTOR=A|B|BOTH] [STEP=3] [REVERSE=12] [KEEP=0]
+#       how evenly each X/Y motor moves the head: photos of the bare plate
+#       every STEP mm along a row that turns one motor only (corexy: the
+#       diagonals; cartesian: along X, along Y), matched on the helper: bad
+#       spots of a belt, a pulley out of true, the difference to arriving
+#       from the other side. A diagnosis, nothing is corrected. ~11 min per
+#       motor on a 300 mm bed, needs an empty plate, an active bed mesh and
+#       the helper with numpy/PIL. Wrapped by LIDAR_XY_CHECK_RUN
 #   LIDAR_TWIST_CALIBRATE [AXIS=X] [Y=twist_y] [X0= X1=] [POINTS=7]
 #       [PASSES=2] [SAMPLES=3] [MAX_SPREAD=0.04] [APPLY=1]
 #       AXIS=Y [X=ytwist_x] [POINTS=9] [Y0= Y1=]: the same along Y,
@@ -2536,8 +2544,8 @@ class Lidar:
                     "LIDAR_OFFSET_CALIBRATE", "LIDAR_TIMING",
                     "LIDAR_BED_MESH", "LIDAR_TWIST_CALIBRATE",
                     "LIDAR_GRID_CALIBRATE", "MESH_COMPARE", "MESH_BENCHMARK",
-                    "FIRST_LAYER_SCAN", "SKEW_SCAN", "SKEW_CALIBRATE",
-                    "LIDAR_SETUP_CHECK", "LIDAR_STREAM_MODE",
+                    "LIDAR_XY_CHECK", "FIRST_LAYER_SCAN", "SKEW_SCAN",
+                    "SKEW_CALIBRATE", "LIDAR_SETUP_CHECK", "LIDAR_STREAM_MODE",
                     "LIDAR_PA_FLOW_CALIBRATE", "LIDAR_PA_FLOW_STEP",
                     "LIDAR_FLOW_SAVE", "LIDAR_PA_SAVE", "LIDAR_PLATE",
                     "FIRST_LAYER_BIAS", "LIDAR_PREFLIGHT", "LIDAR_SOAK",
@@ -6728,6 +6736,150 @@ class Lidar:
                             extra={"slope": round(slope, 7),
                                    "slope_err": round(err, 7),
                                    "scatter": round(sd, 5)})
+
+    desc_LIDAR_XY_CHECK = (
+        "Check the X/Y belts and pulleys with photos of the empty plate"
+        " (MOTOR=A, B or BOTH, ~11 min each; the bed mesh must be active)."
+        " Reports only, nothing is changed")
+
+    # the picture, mm to each side of its centre (31 x 23 mm), + the 3 mm its
+    # centre lies beside the laser line
+    XY_PICTURE = (16.0, 15.0)
+    XY_EXPOSURES = (2000, 4000, 1000)
+
+    def _xy_area(self, z):
+        """Nozzle x0, x1, y0, y1 that keep the whole picture on the plate and
+        the nozzle in its travel. The plate is taken to start 5 mm before
+        mesh_min (without it: where the travel does, not below 0) and to end
+        with the travel; mesh_max narrows the rows."""
+        st = self.printer.lookup_object("toolhead").get_status(
+            self.reactor.monotonic())
+        lo, hi = st["axis_minimum"], st["axis_maximum"]
+        x0, x1, y0, y1 = self._laser_area(z)
+        out = []
+        for i, (a, b) in enumerate(((x0, x1), (y0, y1))):
+            edge = max(lo[i], 0.0) if self.mesh_min is None else \
+                self.mesh_min[i] - 5.0
+            half = self.XY_PICTURE[i]
+            out += [max(a, edge + half), min(b, hi[i] - half)]
+        x0, x1, y0, y1 = out
+        y1 -= 2.0               # off keep-out zones that start at mesh_max
+        r0, r1 = self._reach_x(y0, y1, z, 0.5)
+        x0, x1 = max(x0, r0), min(x1, r1)
+        xo, yo = self._xo(z), self._yo(z)
+        return x0 - xo, x1 - xo, y0 - yo, y1 - yo
+
+    def _xy_photo(self, req):
+        """One photo for the helper; a second try, a lost picture must not
+        end a 20 minute run."""
+        try:
+            return self._svc(req, timeout=60.0)
+        except self.printer.command_error as e:
+            self.gcode.respond_info("LiDAR XY check: %s, once more" % (e,))
+            self.reactor.pause(self.reactor.monotonic() + 2.0)
+        return self._svc(req, timeout=60.0)
+
+    def cmd_LIDAR_XY_CHECK(self, gcmd):
+        """The rows come from lidar_checks.xy_rows, one per motor. Every photo
+        is taken standing still and matched on the helper while the head
+        moves on; the verdict comes with xy_finish."""
+        state = self.printer.lookup_object("print_stats").get_status(
+            self.reactor.monotonic())["state"]
+        if state in ("printing", "paused"):
+            raise gcmd.error("LiDAR: not while a print is running")
+        if not self.service or self.svc_local:
+            raise gcmd.error("LiDAR: LIDAR_XY_CHECK needs the helper on"
+                             " another machine (numpy/PIL): its photo analysis"
+                             " is too heavy for the printer itself")
+        if not self._camera_ok():
+            raise gcmd.error("LiDAR: LIDAR_XY_CHECK needs the camera"
+                             " ([lidar] camera: False, or x_dir is not -1)")
+        motor = gcmd.get("MOTOR", "BOTH").strip().upper()
+        if motor not in ("A", "B", "BOTH"):
+            raise gcmd.error("LiDAR: MOTOR=A, B or BOTH")
+        step = gcmd.get_float("STEP", 3.0, minval=2.0, maxval=4.0)
+        reverse = gcmd.get_int("REVERSE", 12, minval=0, maxval=40)
+        keep = gcmd.get_int("KEEP", 0, minval=0, maxval=1)
+        if self.printer.lookup_object("bed_mesh").get_mesh() is None:
+            raise gcmd.error("LiDAR: LIDAR_XY_CHECK needs a bed mesh (LIDAR_BED"
+                             "_MESH or BED_MESH_PROFILE LOAD=): the camera's"
+                             " height changes the picture's scale")
+        cfg = self.printer.lookup_object("configfile").get_status(
+            self.reactor.monotonic()).get("settings", {})
+        z = self.scan_z
+        try:
+            rows = lidar_checks.xy_rows(
+                cfg.get("printer", {}).get("kinematics"), self._xy_area(z),
+                step, reverse, "AB" if motor == "BOTH" else motor)
+        except ValueError as e:
+            raise gcmd.error("LiDAR XY check: %s" % (e,))
+        for r in rows:
+            a, b = r["lead"][0], r["points"][-1]
+            self._check_reach(gcmd, [a + b])
+            r["period"] = cfg.get(r["stepper"], {}).get("rotation_distance")
+        job = time.strftime("xykeep_%Y%m%d-%H%M%S" if keep
+                            else "xy_%Y%m%d-%H%M%S")
+        photos = sum(len(r["points"]) + len(r["reverse"]) for r in rows) \
+            + 2 * len(self.XY_EXPOSURES)
+        self._svc({"cmd": "xy_begin", "job": job,
+                   "diagonal": rows[0]["label"] == "X+Y"
+                   or rows[0]["label"] == "X-Y",
+                   "rows": [dict(((k, r[k]) for k in (
+                       "motor", "stepper", "label", "k", "belt", "period")),
+                       step=step) for r in rows]})
+        gcmd.respond_info(
+            "LiDAR XY check: motor %s, %d photos (~%.0f min); the plate must"
+            " stay empty" % (" and ".join(r["motor"] for r in rows), photos,
+                             photos * 5.0 / 60.0))
+        run = self.gcode.run_script_from_command
+        exposure = [self.XY_EXPOSURES[0]]
+
+        def go(p, feed=3000, dwell=100):
+            run("G1 X%.3f Y%.3f F%d\nM400\nG4 P%d" % (p[0], p[1], feed, dwell))
+
+        def photo(kind, n, i, p, e=None):
+            self._xy_photo({
+                "cmd": "xy_photo", "job": job, "kind": kind, "row": n, "i": i,
+                "name": "%s%d_%03d%s" % (kind, n, i, "" if e is None
+                                         else "_%d" % (e,)),
+                "x": p[0], "y": p[1], "z": z, "light": 1, "laser": 0,
+                "exposure": exposure[0] if e is None else e})
+        try:
+            for n, r in enumerate(rows):
+                run("G90\nG1 Z10 F600")
+                go(r["lead"][0], 9000)
+                run("G1 Z%.3f F600" % (z,))
+                for i, p in enumerate(r["lead"][1:]):
+                    go(p, dwell=250 if n == 0 else 100)
+                    for e in self.XY_EXPOSURES if n == 0 else ():
+                        photo("test", n, i, p, e)
+                if n == 0:
+                    ex = self._svc_checked({"cmd": "xy_exposure", "job": job},
+                                           [("exposure", int)], 90.0)
+                    exposure[0] = ex["exposure"]
+                for i, p in enumerate(r["points"]):
+                    go(p, dwell=250)
+                    photo("fwd", n, i, p)
+                for i, lead in r["reverse"]:
+                    go(lead[0], 9000)
+                    for p in lead[1:]:
+                        go(p)
+                    go(r["points"][i], dwell=250)
+                    photo("rev", n, i, r["points"][i])
+                if n + 1 < len(rows):
+                    gcmd.respond_info("LiDAR XY check: motor %s done, now %s"
+                                      % (r["motor"], rows[n + 1]["motor"]))
+        finally:
+            run("G90\nG1 Z20 F600")
+        res = self._svc_checked({"cmd": "xy_finish", "job": job},
+                                [("lines", list, 1), ("results", list, 1),
+                                 ("html", str)], 240.0)
+        self.last_result = {"cmd": "LIDAR_XY_CHECK", "exposure": exposure[0],
+                            "results": res["results"], "html": res["html"]}
+        for text in res["lines"]:
+            gcmd.respond_info("LiDAR " + str(text))
+        gcmd.respond_info("LiDAR XY check: page with the charts on the helper:"
+                          " %s" % (res["html"],))
 
     desc_LIDAR_GRID_CALIBRATE = (
         "Calibrate the LiDAR against nozzle touches on a grid (COUNT=7,5):"

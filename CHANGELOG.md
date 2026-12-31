@@ -7,6 +7,13 @@ between minor versions).
 
 ## [Unreleased]
 
+### Added
+- **Belt check** (`LIDAR_XY_CHECK`, macro `LIDAR_XY_CHECK_RUN`): how evenly
+  each X/Y motor moves the head, from photos of the empty textured plate:
+  bad spots of a belt, a pulley out of true, the difference between arriving
+  from the two sides. Reports only. Needs the helper with numpy + PIL and
+  the camera. [Details](docs/camera.md#checking-the-xy-belts-lidar_xy_check).
+
 ## [1.0.0] - 2026-12-23
 
 One command sets FreeTheBeam up: `sh install.sh` asks which printer, where

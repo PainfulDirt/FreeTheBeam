@@ -244,6 +244,8 @@ class Service:
         self.fl = {}
         # SKEW_SCAN strips by scan name, until skew_analyze
         self.skew = {}
+        # LIDAR_XY_CHECK: the running job (lidar_xycheck.Job)
+        self.xy = None
         self.lock = threading.Lock()
         os.makedirs(data_dir, exist_ok=True)
 
@@ -622,6 +624,8 @@ class Service:
             return self.auto_exposure(req.get("min_cover", 0.95))
         if cmd == "photo":
             return self.photo(req)
+        if cmd in ("xy_begin", "xy_photo", "xy_exposure", "xy_finish"):
+            return self.xy_check(cmd, req)
         if cmd == "pf_plan":
             import lidar_pa_flow
             self.pf_gen += 1        # a new calibration job starts
@@ -939,6 +943,96 @@ class Service:
         return {"ok": True, "file": os.path.join(d, req["name"] + ".jpg"),
                 "bytes": len(data), "secs": round(time.time() - t0, 2),
                 "intr": res.get("intr"), "median": med}
+
+    # LIDAR_XY_CHECK's photo folders that go after the run (KEEP=1: xykeep_*)
+    XY_JOB = re.compile(r"xy_\d{8}-\d{6}\Z")
+
+    def _xy_clean(self):
+        """The photo folders of finished or broken off LIDAR_XY_CHECK runs."""
+        base = os.path.join(self.data_dir, "photos")
+        for job in os.listdir(base) if os.path.isdir(base) else ():
+            d = os.path.join(base, job)
+            if not self.XY_JOB.match(job) or os.path.islink(d):
+                continue
+            try:
+                for n in os.listdir(d):
+                    if n.endswith((".jpg", ".json")):
+                        os.remove(os.path.join(d, n))
+                os.rmdir(d)
+            except OSError as e:
+                print("photos of %s not removed: %s" % (job, e), flush=True)
+
+    def xy_check(self, cmd, req):
+        """LIDAR_XY_CHECK (lidar_xycheck.py): xy_begin {job, diagonal, rows},
+        xy_photo {job, kind test|fwd|rev, row, i, name + photo()'s keys},
+        xy_exposure {job}, xy_finish {job} -> lines, results, json, html."""
+        if not self.raw_files:           # --profile printer
+            return {"ok": False, "error": "LIDAR_XY_CHECK is calculated on"
+                    " the helper computer only (service runs on the printer)"}
+        import lidar_xycheck as xc
+        if cmd == "xy_begin":
+            if self.xy is not None:
+                self.xy.close()
+            self._xy_clean()
+            self.xy = xc.Job(req["job"], req["rows"], bool(req["diagonal"]))
+            return {"ok": True}
+        job = self.xy
+        if job is None or job.name != req.get("job"):
+            return {"ok": False, "error": "no XY check %s here (the service"
+                    " was restarted?)" % (req.get("job"),)}
+        try:
+            if cmd == "xy_exposure":
+                return dict(job.exposure(), ok=True)
+            if cmd == "xy_photo":
+                if job.error:
+                    return {"ok": False, "error": job.error}
+                r = self.photo(req)
+                if r["ok"]:
+                    if req["kind"] == "test":
+                        job.test(req["exposure"], req["i"], r["file"])
+                    else:
+                        job.add(req["row"], req["kind"], req["i"], r["file"])
+                    r = {"ok": True, "waiting": job.waiting()}
+                return r
+            return self._xy_finish(xc, job)
+        except ValueError as e:
+            return {"ok": False, "error": str(e)}
+
+    def _xy_finish(self, xc, job):
+        self.xy = None
+        results = job.finish()
+        d = os.path.join(self.data_dir, "xycheck")
+        os.makedirs(d, exist_ok=True)
+        prevs = {}
+        for name in sorted(os.listdir(d), reverse=True):
+            if not re.match(r"xy-\d{8}-\d{6}\.json\Z", name) \
+                    or len(prevs) == len(results):
+                continue
+            try:
+                with open(os.path.join(d, name)) as f:
+                    old = json.load(f)
+                for p in old["results"]:
+                    for r in results:
+                        if r["motor"] == p["motor"] and p["ok"] \
+                                and r["motor"] not in prevs:
+                            p = dict(p, date=old["date"])
+                            r["before"] = xc.compare(r, p)
+                            if r["before"]:
+                                prevs[r["motor"]] = p
+            except (OSError, ValueError, KeyError, TypeError) as e:
+                print("XY check: %s not used (%s)" % (name, e), flush=True)
+        now = time.localtime()
+        run = {"date": time.strftime("%Y-%m-%d %H:%M", now),
+               "results": results}
+        base = os.path.join(d, time.strftime("xy-%Y%m%d-%H%M%S", now))
+        write_atomic(base + ".json", json.dumps(run).encode())
+        write_atomic(base + ".html", xc.page(run, prevs).encode())
+        self._xy_clean()
+        return {"ok": True, "json": base + ".json", "html": base + ".html",
+                "lines": [xc.line(r) for r in results],
+                "results": [dict((k, v) for k, v in r.items()
+                                 if k not in ("belt", "v", "w"))
+                            for r in results]}
 
     def offset_cam(self, req):
         """LIDAR_OFFSET_CALIBRATE's camera part: the cross and the laser line
