@@ -195,6 +195,9 @@ class DriverTests(unittest.TestCase):
     def tearDown(self):
         self.d.close()
         os.close(self.slave)
+        # its read ends now; else it would answer on the next test's pty,
+        # which gets the same fd number
+        self.fake.join(5)
         os.close(self.master)
 
     def test_full_session(self):
