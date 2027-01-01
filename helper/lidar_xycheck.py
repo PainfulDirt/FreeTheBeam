@@ -30,6 +30,10 @@ HALF = 45.0             # mm of belt, half width of the running line
 NOISE_MAX = 10.0        # um: more = no verdict
 BAD_MAX = 0.05          # share of pairs without a match: more = no verdict
 SPOT_MIN, SPOT_NOISE = 25.0, 5.0    # um; times the noise
+# a spot stands out of the row's own ripple (pulleys: a wave every ~40 mm of
+# belt, tops of 20-34 um): its top against the 90 % mark of the rest. The belt
+# spot of 2026-12-31: 2.1, the highest plain tops of 2027-01-01: 1.5 and 1.6
+STAND_OUT = 1.75
 PULLEY_MARK = 20.0      # um; a good pulley makes 5-10
 SAME = 10.0             # um rms between two runs
 
@@ -162,6 +166,10 @@ def find_spots(u, v, limit, raw=None):
         if len(r) < 2 or min(b - a for a, b in zip(r, r[1:])) > 1:
             continue
         lo, hi = float(u[r[0]]), float(u[r[-1]])
+        rest = np.abs(v[(u < lo - 15) | (u > hi + 15)])
+        if len(rest) and np.abs(v[r]).max() < STAND_OUT * np.percentile(
+                rest, 90):
+            continue
         at = float(np.average(u[r], weights=np.abs(v[r])))
         # a spot is wider than its part beyond the limit
         side = ((u < lo - 10) | (u > hi + 10)) & (u > lo - HALF) \
@@ -222,10 +230,15 @@ def analyse(row, shifts, rev=()):
     noise = _robust(w)
     limit = max(SPOT_MIN, SPOT_NOISE * noise)
     spots = find_spots(u, v, limit, along)
+    plain = np.ones(len(u), bool)
+    for x in spots:
+        plain &= (u < x["from"] - 15) | (u > x["to"] + 15)
     d = [float(np.dot(r, t)) / scale * 1000.0 * row["k"]
          for _, r in rev if r is not None]
     out.update(px_mm=round(scale, 2), noise=round(noise, 1),
                limit=round(limit, 1), spots=spots,
+               even=round(float(np.abs(v[plain]).max()), 1)
+               if plain.any() else None,
                v=[round(float(x), 1) for x in v],
                w=[round(float(x), 1) for x in w])
     if row.get("period"):
@@ -282,8 +295,11 @@ def line(res):
                 "%.2f mm at %s %.0f" % (abs(x["depth"]) / 1000.0,
                                         res["label"], x["at"])
                 for x in s[:3]))
+        if res.get("even"):
+            what += ", elsewhere even within %.3f mm" % (
+                res["even"] / 1000.0,)
     else:
-        what = "no bad spot (none over %.3f mm)" % (res["limit"] / 1000.0,)
+        what = "no bad spot, even within %.3f mm" % (res["even"] / 1000.0,)
     out = [what]
     if res["pulley"] is not None:
         out.append("pulley %.3f mm: %s" % (

@@ -64,7 +64,7 @@ class TestVerdict(unittest.TestCase):
         self.assertEqual(r["spots"], [])
         self.assertLess(r["noise"], 7.0)
         self.assertLess(r["pulley"], 3.0)
-        self.assertIn("no bad spot (none over 0.0", X.line(r))
+        self.assertIn("no bad spot, even within 0.0", X.line(r))
 
     def test_spot_place_and_depth(self):
         for turn in (0.3, 0.3 + math.pi / 2, 3.6, 5.2):  # any mounting
@@ -73,6 +73,22 @@ class TestVerdict(unittest.TestCase):
             self.assertAlmostEqual(r["spots"][0]["at"], 330.0, delta=3.0)
             self.assertAlmostEqual(r["spots"][0]["depth"], -80.0, delta=14.0)
         self.assertRegex(X.line(r), r"1 spot, 0\.0[789] mm at X\+Y 3(29|3[01])")
+
+    def test_ripple_is_no_spot(self):
+        # the first live run (2027-01-01): a wave every ~40 mm all along the
+        # row, a few of its tops just over the limit, called 3 belt spots
+        swell = 1.0 + 0.3 * np.sin(2 * np.pi * self.u / 210.0)
+        wave = 28.0 * swell * np.sin(2 * np.pi * self.u / 39.0)
+        r, _ = self.judge(wave)
+        self.assertEqual(r["spots"], [])
+        self.assertGreater(r["even"], r["limit"])
+        self.assertIn("no bad spot, even within 0.0%.0f mm" % r["even"],
+                      X.line(r))
+        # a real dip stands out of half that wave
+        r, _ = self.judge(0.5 * wave + self.dip(330.0, -90.0))
+        self.assertEqual([round(s["at"], -1) for s in r["spots"]], [330.0])
+        self.assertLess(r["even"], 30.0)
+        self.assertRegex(X.line(r), r"1 spot, .* elsewhere even within 0\.0")
 
     def test_one_photo_is_no_spot(self):
         v = np.zeros(113)

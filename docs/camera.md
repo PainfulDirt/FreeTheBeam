@@ -197,12 +197,17 @@ stops before the row. The bed can be cold or hot, the heaters are left
 alone. ~11 min per motor on a K1 Max.
 
 ```
-LiDAR XY check motor A: 1 spot, 0.09 mm at X+Y 289 (belt: look there and at every idler it passes); pulley 0.007 mm: fine; other direction 0.10 mm; noise 0.005 mm
+LiDAR XY check motor A: 1 spot, 0.09 mm at X+Y 289 (belt: look there and at every idler it passes), elsewhere even within 0.025 mm; pulley 0.007 mm: fine; other direction 0.10 mm; noise 0.005 mm
 ```
 
 - **spot**: the head is off for a few centimetres of the belt and then right
   again. The place is given as X+Y (or X-Y, X, Y) of the nozzle. Dirt or
-  damage on the belt, or an idler; under ~0.03 mm it isn't told from noise.
+  damage on the belt, or an idler. It counts when it stands well out of the
+  rest of the row; under ~0.03 mm it isn't told from the plain ripple. The
+  spot of the example was gone the next day, after an 8-hour print: run the
+  check again before you take a belt apart.
+- **even within**: the ripple of the rest, mostly a wave every ~40 mm of
+  belt (one turn of a pulley). 0.02-0.035 mm on a K1 Max.
 - **pulley**: an error that repeats every turn of the motor
   (`rotation_distance`). 5-10 µm is normal; above 0.02 mm the pulley runs
   out of true or has dirt between its teeth.
