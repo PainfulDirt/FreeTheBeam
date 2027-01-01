@@ -7,12 +7,19 @@ between minor versions).
 
 ## [Unreleased]
 
+## [1.1.0] - 2027-01-01
+
+The LiDAR's camera now also checks the X/Y belts.
+
 ### Added
 - **Belt check** (`LIDAR_XY_CHECK`, macro `LIDAR_XY_CHECK_RUN`): how evenly
   each X/Y motor moves the head, from photos of the empty textured plate:
   bad spots of a belt, a pulley out of true, the difference between arriving
   from the two sides. Reports only. Needs the helper with numpy + PIL and
   the camera. [Details](docs/camera.md#checking-the-xy-belts-lidar_xy_check).
+  Run on a K1 Max (two runs of one motor agree within 5.5 µm rms);
+  on cartesian printers only tested offline so far, see
+  [tested.md](docs/tested.md).
 
 ## [1.0.0] - 2026-12-23
 
@@ -745,7 +752,8 @@ First public release.
 - Helper service for a second computer, K1 Max boot script, protocol, pinout
   and install docs, offline tests with a fake module.
 
-[Unreleased]: https://github.com/PainfulDirt/FreeTheBeam/compare/v1.0.0...HEAD
+[Unreleased]: https://github.com/PainfulDirt/FreeTheBeam/compare/v1.1.0...HEAD
+[1.1.0]: https://github.com/PainfulDirt/FreeTheBeam/compare/v1.0.0...v1.1.0
 [1.0.0]: https://github.com/PainfulDirt/FreeTheBeam/compare/v0.7.0...v1.0.0
 [0.7.0]: https://github.com/PainfulDirt/FreeTheBeam/compare/v0.6.0...v0.7.0
 [0.6.0]: https://github.com/PainfulDirt/FreeTheBeam/compare/v0.5.2...v0.6.0
